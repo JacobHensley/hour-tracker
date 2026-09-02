@@ -2,8 +2,9 @@
 
 A time-tracking and invoicing PWA for one person's billable work. Track time
 against tasks with a timer or a manual entry, apply your rate and min/max
-billing rules, package finished tasks onto invoices, then hand a client an A4
-invoice document the browser saves as a PDF. Data lives in Firebase Firestore
+billing rules, package finished tasks onto invoices — adding any manual lines
+the clock never saw — then hand a client an A4 invoice document the browser
+saves as a PDF. Data lives in Firebase Firestore
 and syncs across devices; there is no server to run and no build step to wait
 for.
 
@@ -23,7 +24,7 @@ bundled, transpiled, or minified — what you edit is what the browser runs.
    Firestore ───▶│ firebase.js   all I/O: auth, snapshots,   │
    (snapshots)   │               writes, backup, sync state  │
                  └───────────────┬──────────────────────────┘
-                                 │ onData({tasks, sessions, invoices, settings})
+                                 │ onData({tasks, sessions, invoices, lineItems, settings})
                                  ▼
                  ┌──────────────────────────────────────────┐
    DOM clicks ──▶│ app.js        the only stateful layer:    │
@@ -73,7 +74,7 @@ make that safe:
 
 | Where | What | Lifetime |
 |---|---|---|
-| `data` in `app.js` | tasks, sessions, invoices, settings, account, sync — mirrors of Firestore | replaced by every snapshot |
+| `data` in `app.js` | tasks, sessions, invoices, line items, settings, account, sync — mirrors of Firestore | replaced by every snapshot |
 | `ui` in `state.js` | screen, selected bucket, open popups, which row is being edited, toast | in memory only |
 | `localStorage` | running timer, status filter, AS BILLED toggle, explicit signed-out flag | survives reloads, stays on this device |
 
@@ -98,6 +99,11 @@ unbilled figure.
 The one exception is `taskName` on a session — a snapshot kept so history stays
 readable, refreshed whenever the task is renamed.
 
+A manual line item with a flat `amount` isn't an exception to this: that figure
+is typed-in source data, not a cached calculation. A line that leaves `amount`
+null is billed as `hours × rate`, and so tracks the rate exactly as a task
+does.
+
 ### Two views, one rail
 
 Navigation is a single value: `ui.bucket`, either `'unbilled'` or an invoice id.
@@ -107,9 +113,18 @@ The chip rail across the top switches it.
   task list, and the session log. Tick tasks and the bottom bar becomes
   "Bill N tasks · $X", which creates an invoice and moves them onto it in one
   batch.
-- **Invoice** — its tasks, totals, effective rate, and a DRAFT / SENT / PAID
+- **Invoice** — its items, totals, effective rate, and a DRAFT / SENT / PAID
   state, plus **View invoice**, which opens the printable document. Deleting an
   invoice returns its tasks to unbilled rather than destroying them.
+
+An invoice carries two kinds of item. **Tasks** come from tracked time and are
+priced by it. **Line items** are typed straight onto the invoice — a fee, an
+expense, a fixed-price deliverable, or a discount written as a negative amount
+— and belong to that invoice alone, so deleting the invoice deletes them with
+it. Give a line hours and leave Amount blank to bill it at your rate; give it
+an amount and that is the charge, whatever the rate does. Min/max billing rules
+never apply to a line: those describe a work session, and a typed line isn't
+one. Tap a line to edit or delete it.
 
 A task is `Billed` exactly when it carries an `invoiceId`; that isn't a status
 you can set by hand. The other four (`Not started`, `In Progress`, `Paused`,
@@ -119,8 +134,12 @@ you can set by hand. The other four (`Not started`, `In Progress`, `Paused`,
 
 **View invoice** opens a third surface: the sheet a client actually gets. It
 needs two things first — a **Bill to** name (Account & data → BILL TO) and at
-least one task on the invoice — and the button stays tappable when they're
-missing, because the tap is how it says which one.
+least one item on the invoice, task or line — and the button stays tappable
+when they're missing, because the tap is how it says which one.
+
+Tasks print first, then the manual lines in the order they were added. A
+flat-amount line prints no Hours or Rate rather than figures that don't
+multiply out to what it charges.
 
 `invoice-doc.js` builds it under `render.js`'s rules: HTML strings, no
 listeners, `data-action` on every control. The sheet is a true A4 box
@@ -191,7 +210,8 @@ worth knowing.
 users/{uid}/tasks/{taskId}          { name, status, invoiceId, createdAt }
 users/{uid}/sessions/{sessionId}    { taskId, taskName, date: "YYYY-MM-DD", minutes, createdAt }
 users/{uid}/invoices/{invoiceId}    { number, issued: "YYYY-MM-DD"|null, paid, createdAt }
-users/{uid}/settings/billing        { rate, minHours, maxHours, clientName }
+users/{uid}/lineItems/{lineItemId}  { invoiceId, description, hours: number|null, amount: number|null, createdAt }
+users/{uid}/settings/billing        { rate, minHours, maxHours, clientName, businessName }
 ```
 
 Everything hangs off `users/{uid}`, which is the entire security model — the
@@ -235,9 +255,9 @@ and the "synced 4m ago" line in the account menu.
 **Offline works.** Firestore's persistent cache keeps the app fully usable with
 no connection and flushes queued writes when you're back.
 
-**Backups** are one JSON file containing every task, session, invoice, and your
-settings. Import restores original document ids, so the links between tasks,
-sessions, and invoices survive — which also makes an export the supported way
+**Backups** are one JSON file containing every task, session, invoice, line
+item, and your settings. Import restores original document ids, so the links
+between tasks, sessions, invoices, and their lines survive — which also makes an export the supported way
 to move data between accounts.
 
 ---

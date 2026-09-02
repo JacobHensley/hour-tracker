@@ -47,6 +47,7 @@ const data = {
   tasks: [],
   sessions: [],
   invoices: [],
+  lineItems: [], // manual invoice lines, keyed to an invoice by invoiceId
   settings: { ...DEFAULT_SETTINGS },
   account: null, // { uid, email, photoURL, anonymous } or null when signed out
   sync: null // { online, pending, lastSyncedAt }
@@ -170,12 +171,73 @@ function saveTask(id) {
   }
 }
 
+/**
+ * Reads one line-item form — `new-line-*` or `edit-line-*` — into the stored
+ * shape, or flashes what's wrong and returns null. A blank Amount is null,
+ * which is what tells the billing code to charge the hours at the rate; a
+ * negative one is allowed, so a discount can be written as a line.
+ */
+function readLineFields(prefix) {
+  const value = (suffix) => {
+    const input = $(`${prefix}-${suffix}`);
+    return input ? input.value.trim() : '';
+  };
+
+  const description = value('desc');
+  if (!description) {
+    flash('Line item needs a description.');
+    return null;
+  }
+
+  const hoursRaw = value('hours');
+  const amountRaw = value('amount');
+  if (!hoursRaw && !amountRaw) {
+    flash('Enter hours, an amount, or both.');
+    return null;
+  }
+
+  const hours = hoursRaw === '' ? null : Number(hoursRaw);
+  if (hours !== null && (!Number.isFinite(hours) || hours < 0)) {
+    flash('Hours must be a positive number.');
+    return null;
+  }
+
+  const amount = amountRaw === '' ? null : Number(amountRaw);
+  if (amount !== null && !Number.isFinite(amount)) {
+    flash('Amount must be a number.');
+    return null;
+  }
+
+  return { description, hours, amount };
+}
+
+function createLineItem() {
+  const invoice = currentInvoice();
+  if (!invoice) return;
+  const fields = readLineFields('new-line');
+  if (!fields) return;
+
+  ui.newLineOpen = false;
+  guard(ops.addLineItem(createId(), { invoiceId: invoice.id, ...fields }), 'Could not add line item');
+  rerender();
+}
+
+function saveLineItem(id) {
+  const fields = readLineFields('edit-line');
+  if (!fields) return;
+  ui.editLine = null;
+  guard(ops.updateLineItem(id, fields), 'Could not update line item');
+  rerender();
+}
+
 const actions = {
   // --- Navigation ---
   bucket(el) {
     ui.bucket = el.dataset.id;
     ui.selected = [];
     ui.invEditOpen = false;
+    ui.newLineOpen = false;
+    ui.editLine = null;
     closePopups();
     rerender();
   },
@@ -389,9 +451,12 @@ const actions = {
     const invoice = currentInvoice();
     if (!invoice) return;
     const taskIds = data.tasks.filter((t) => t.invoiceId === invoice.id).map((t) => t.id);
+    const lineItemIds = data.lineItems.filter((l) => l.invoiceId === invoice.id).map((l) => l.id);
     ui.bucket = 'unbilled';
     ui.invEditOpen = false;
-    guard(ops.deleteInvoice(invoice.id, taskIds), 'Could not delete invoice');
+    ui.editLine = null;
+    ui.newLineOpen = false;
+    guard(ops.deleteInvoice(invoice.id, taskIds, lineItemIds), 'Could not delete invoice');
     flash(`${invoice.number} deleted — its tasks returned to unbilled.`);
   },
   'open-state-menu'() {
@@ -429,6 +494,31 @@ const actions = {
       'Could not add task'
     );
     rerender();
+  },
+  'toggle-new-line'() {
+    ui.newLineOpen = !ui.newLineOpen;
+    ui.editLine = null;
+    closePopups();
+    rerender();
+    if (ui.newLineOpen) $('new-line-desc')?.focus();
+  },
+  'create-line-item'() {
+    createLineItem();
+  },
+  'open-line-editor'(el) {
+    closePopups();
+    ui.newLineOpen = false;
+    ui.editLine = ui.editLine === el.dataset.id ? null : el.dataset.id;
+    rerender();
+    $('edit-line-desc')?.focus();
+  },
+  'save-line-item'(el) {
+    saveLineItem(el.dataset.id);
+  },
+  'delete-line-item'(el) {
+    ui.editLine = null;
+    guard(ops.deleteLineItem(el.dataset.id), 'Could not delete line item');
+    flash('Line item deleted.');
   },
   'toggle-sessions'() {
     ui.sessionsOpen = !ui.sessionsOpen;
@@ -752,6 +842,8 @@ document.addEventListener('keydown', (event) => {
   if (event.target.id === 'new-task-name') createTask();
   if (event.target.id === 'edit-task-name') saveTask(ui.editTask);
   if (event.target.id === 'manual-minutes') actions['log-manual']();
+  if (event.target.id.startsWith('new-line-')) createLineItem();
+  if (event.target.id.startsWith('edit-line-') && ui.editLine) saveLineItem(ui.editLine);
 });
 
 // ---------- Clock tick ----------
@@ -773,6 +865,7 @@ function resetData() {
     tasks: [],
     sessions: [],
     invoices: [],
+    lineItems: [],
     settings: { ...DEFAULT_SETTINGS }
   });
 }

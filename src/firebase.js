@@ -62,6 +62,9 @@ let userId = null;
 const tasksCol = () => collection(db, 'users', userId, 'tasks');
 const sessionsCol = () => collection(db, 'users', userId, 'sessions');
 const invoicesCol = () => collection(db, 'users', userId, 'invoices');
+// Manual line items — fees, expenses and adjustments typed straight onto an
+// invoice, with no task or tracked time behind them.
+const lineItemsCol = () => collection(db, 'users', userId, 'lineItems');
 // A subcollection doc (not a field on the user doc) so the existing
 // `users/{uid}/{document=**}` security rule covers it.
 const settingsRef = () => doc(db, 'users', userId, 'settings', 'billing');
@@ -119,13 +122,32 @@ export const ops = {
 
   updateInvoice: (id, patch) => updateDoc(doc(invoicesCol(), id), patch),
 
+  /** A manual line belongs to one invoice. `amount: null` means "bill the
+   *  hours at the standard rate", so the figure follows the rate like a task
+   *  does; a number is a flat charge that ignores hours and rate. */
+  addLineItem: (id, { invoiceId, description, hours, amount }) =>
+    setDoc(doc(lineItemsCol(), id), {
+      invoiceId,
+      description,
+      hours,
+      amount,
+      createdAt: Date.now()
+    }),
+
+  updateLineItem: (id, patch) => updateDoc(doc(lineItemsCol(), id), patch),
+
+  deleteLineItem: (id) => deleteDoc(doc(lineItemsCol(), id)),
+
   /** Deletes an invoice and returns its tasks to unbilled, atomically. */
-  deleteInvoice: (id, taskIds) => {
+  deleteInvoice: (id, taskIds, lineItemIds = []) => {
     const batch = writeBatch(db);
     batch.delete(doc(invoicesCol(), id));
     for (const taskId of taskIds) {
       batch.update(doc(tasksCol(), taskId), { invoiceId: null, status: 'Complete' });
     }
+    // Tasks go back to unbilled; manual lines have no bucket to return to,
+    // so they die with the invoice they were written on.
+    for (const lineItemId of lineItemIds) batch.delete(doc(lineItemsCol(), lineItemId));
     return batch.commit();
   },
 
@@ -144,7 +166,12 @@ export const ops = {
   /** Deletes every task, session and invoice and resets billing settings.
    *  Chunked so an account with thousands of sessions still clears. */
   async deleteAllData() {
-    const snaps = await Promise.all([getDocs(tasksCol()), getDocs(sessionsCol()), getDocs(invoicesCol())]);
+    const snaps = await Promise.all([
+      getDocs(tasksCol()),
+      getDocs(sessionsCol()),
+      getDocs(invoicesCol()),
+      getDocs(lineItemsCol())
+    ]);
     const counts = { tasks: snaps[0].size, sessions: snaps[1].size, invoices: snaps[2].size };
     const refs = snaps.flatMap((snap) => snap.docs.map((d) => d.ref));
     await commitChunked(refs, (batch, ref) => batch.delete(ref));
@@ -164,6 +191,9 @@ function validateBackup(backup) {
   const lists = data && [data.tasks, data.sessions, data.invoices];
   if (!data || !lists.every(Array.isArray)) {
     throw new Error('That file is not an Hour Tracker backup.');
+  }
+  if (data.lineItems != null && !Array.isArray(data.lineItems)) {
+    throw new Error('That backup\u2019s line items are not readable.');
   }
   if (data.settings != null && typeof data.settings !== 'object') {
     throw new Error('That backup\u2019s settings are not readable.');
@@ -186,7 +216,12 @@ export async function importAll(backup, { replace = false } = {}) {
   const data = validateBackup(backup);
 
   if (replace) {
-    const existing = await Promise.all([getDocs(tasksCol()), getDocs(sessionsCol()), getDocs(invoicesCol())]);
+    const existing = await Promise.all([
+      getDocs(tasksCol()),
+      getDocs(sessionsCol()),
+      getDocs(invoicesCol()),
+      getDocs(lineItemsCol())
+    ]);
     const refs = existing.flatMap((snap) => snap.docs.map((d) => d.ref));
     await commitChunked(refs, (batch, ref) => batch.delete(ref));
   }
@@ -194,7 +229,9 @@ export async function importAll(backup, { replace = false } = {}) {
   const writes = [
     ...data.tasks.map((row) => ({ col: tasksCol(), row })),
     ...data.sessions.map((row) => ({ col: sessionsCol(), row })),
-    ...data.invoices.map((row) => ({ col: invoicesCol(), row }))
+    ...data.invoices.map((row) => ({ col: invoicesCol(), row })),
+    // Absent from backups written before manual lines existed.
+    ...(data.lineItems || []).map((row) => ({ col: lineItemsCol(), row }))
   ];
   await commitChunked(writes, (batch, { col, row }) => {
     const { id, ...fields } = row;
@@ -206,13 +243,14 @@ export async function importAll(backup, { replace = false } = {}) {
   return {
     tasks: data.tasks.length,
     sessions: data.sessions.length,
-    invoices: data.invoices.length
+    invoices: data.invoices.length,
+    lineItems: (data.lineItems || []).length
   };
 }
 
 /** Builds a backup from what the app already has in memory, so Export costs
  *  no extra reads. Same shape `importAll` reads. */
-export function makeBackup({ tasks, sessions, invoices, settings }) {
+export function makeBackup({ tasks, sessions, invoices, lineItems, settings }) {
   return {
     app: 'hour-tracker',
     version: BACKUP_VERSION,
@@ -222,6 +260,7 @@ export function makeBackup({ tasks, sessions, invoices, settings }) {
       tasks: tasks.map((row) => ({ ...row })),
       sessions: sessions.map((row) => ({ ...row })),
       invoices: invoices.map((row) => ({ ...row })),
+      lineItems: lineItems.map((row) => ({ ...row })),
       settings: { ...settings }
     }
   };
@@ -385,6 +424,20 @@ export function startFirebase({ onData, onError, onReady, onAuthFailed, onAccoun
         onData({ invoices });
       },
       'Invoice sync error'
+    );
+
+    watch(
+      'lineItems',
+      lineItemsCol(),
+      (snap) => {
+        // Oldest first: manual lines print in the order they were written,
+        // below the tracked work.
+        const lineItems = snap.docs
+          .map((d) => ({ id: d.id, ...d.data() }))
+          .sort((a, b) => (a.createdAt || 0) - (b.createdAt || 0));
+        onData({ lineItems });
+      },
+      'Line item sync error'
     );
 
     watch(

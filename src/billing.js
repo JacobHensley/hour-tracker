@@ -87,9 +87,11 @@ export function formatClock(totalSeconds) {
   );
 }
 
-/** `1234.5` → `$1,234.50` */
+/** `1234.5` → `$1,234.50`; `-50` → `-$50.00`. The sign leads, because a
+ *  manual line can be a discount and `$-50.00` reads as a typo. */
 export function money(amount) {
-  return '$' + amount.toFixed(2).replace(/\B(?=(\d{3})+(?!\d))/g, ',');
+  const sign = Number(amount.toFixed(2)) < 0 ? '-' : '';
+  return sign + '$' + Math.abs(amount).toFixed(2).replace(/\B(?=(\d{3})+(?!\d))/g, ',');
 }
 
 // ---------- Billing rules ----------
@@ -120,6 +122,26 @@ export function billedMinutesFor(task, rawMinutes, settings, showBillable) {
 /** Dollar amount a task bills for (respects the AS BILLED/AS LOGGED preview). */
 export function amountFor(task, rawMinutes, settings, showBillable) {
   return (billedMinutesFor(task, rawMinutes, settings, showBillable) / 60) * (Number(settings.rate) || 0);
+}
+
+// ---------- Manual line items ----------
+
+/**
+ * A manual line bills one of two ways, and which one is decided by `amount`:
+ * a number is a flat charge (a fee, an expense, a discount as a negative),
+ * while null means "bill `hours` at the standard rate" — so that line tracks
+ * the rate exactly as a task does. Billing rules never apply: min/max hours
+ * describe a work session, and a typed line isn't one.
+ */
+export function lineItemAmount(line, settings) {
+  if (line.amount != null) return Number(line.amount) || 0;
+  return (Number(line.hours) || 0) * (Number(settings.rate) || 0);
+}
+
+/** True when the line's amount is hours × rate — the only case where a rate
+ *  means anything printed beside it. */
+export function lineItemUsesRate(line) {
+  return line.amount == null;
 }
 
 /** Dollar amount with billing rules always applied — what billing will charge,

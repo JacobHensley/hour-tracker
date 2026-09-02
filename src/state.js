@@ -31,6 +31,8 @@ export const ui = {
   editTask: null, // task id whose rename/delete editor is open
   confirmDeleteTask: null, // task id whose Delete button is armed
   newTaskOpen: false, // inline new-task creator
+  newLineOpen: false, // inline manual line-item creator, on an invoice
+  editLine: null, // line item id whose editor is open
   toast: '',
   // Settings — Account & data
   importFileName: '', // chosen backup file, '' when none

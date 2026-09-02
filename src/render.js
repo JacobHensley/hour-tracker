@@ -9,6 +9,7 @@ import {
   minutesFor,
   billedMinutesFor,
   amountFor,
+  lineItemAmount,
   ruleAmount,
   money,
   formatMinutes,
@@ -39,6 +40,10 @@ const STATUS_CLASS = {
 };
 
 const taskCount = (n) => `${n} task${n === 1 ? '' : 's'}`;
+const lineCount = (n) => `${n} line item${n === 1 ? '' : 's'}`;
+
+/** Whole minutes behind a manual line's decimal hours, for `formatMinutes`. */
+const lineMinutes = (line) => Math.round((Number(line.hours) || 0) * 60);
 
 export function render(data, ui, timer) {
   const d = derive(data, ui);
@@ -90,7 +95,7 @@ function restoreFocus(snapshot) {
 /** Computes shared derived values and drops ui references to things that no
  *  longer exist (deleted invoices, billed/deleted tasks, deleted sessions). */
 function derive(data, ui) {
-  const { tasks, sessions, invoices, settings } = data;
+  const { tasks, sessions, invoices, settings, lineItems } = data;
 
   const unbilled = tasks
     .filter((t) => !t.invoiceId)
@@ -114,6 +119,9 @@ function derive(data, ui) {
   if (ui.editTask && !unbilled.some((t) => t.id === ui.editTask)) {
     ui.editTask = null;
   }
+  if (ui.editLine && !lineItems.some((l) => l.id === ui.editLine)) {
+    ui.editLine = null;
+  }
   if (ui.confirmDeleteTask !== ui.editTask) {
     ui.confirmDeleteTask = null;
   }
@@ -124,8 +132,23 @@ function derive(data, ui) {
 
   const inv = ui.bucket === 'unbilled' ? null : invoices.find((i) => i.id === ui.bucket);
   const invTasks = inv ? tasks.filter((t) => t.invoiceId === inv.id) : [];
+  const invLines = inv ? lineItems.filter((l) => l.invoiceId === inv.id) : [];
+  const lineAmount = (line) => lineItemAmount(line, settings);
 
-  return { tasks, sessions, invoices, settings, unbilled, raw, billed, amount, inv, invTasks };
+  return {
+    tasks,
+    sessions,
+    invoices,
+    settings,
+    unbilled,
+    raw,
+    billed,
+    amount,
+    inv,
+    invTasks,
+    invLines,
+    lineAmount
+  };
 }
 
 function taskNameOf(d, session) {
@@ -451,11 +474,15 @@ function invoiceView(d, ui) {
   const { settings } = d;
   const invMinutes = d.invTasks.reduce((sum, t) => sum + d.raw(t), 0);
   const invBilled = d.invTasks.reduce((sum, t) => sum + d.billed(t), 0);
-  const invAmount = d.invTasks.reduce((sum, t) => sum + d.amount(t), 0);
+  const tasksAmount = d.invTasks.reduce((sum, t) => sum + d.amount(t), 0);
+  const linesAmount = d.invLines.reduce((sum, l) => sum + d.lineAmount(l), 0);
+  const invAmount = tasksAmount + linesAmount;
   const state = inv.paid ? 'PAID' : inv.issued ? 'SENT' : 'DRAFT';
 
   const meta =
-    `${taskCount(d.invTasks.length)} · ${formatMinutes(invMinutes)} logged` +
+    taskCount(d.invTasks.length) +
+    (d.invLines.length ? ` · ${lineCount(d.invLines.length)}` : '') +
+    ` · ${formatMinutes(invMinutes)} logged` +
     (invBilled !== invMinutes ? ` → ${formatMinutes(invBilled)} billable` : '') +
     (inv.issued ? ` · issued ${shortDate(inv.issued)}` : '');
 
@@ -469,10 +496,14 @@ function invoiceView(d, ui) {
     )
     .join('');
 
-  const effRate = invMinutes > 0 ? invAmount / (invMinutes / 60) : 0;
+  // Manual lines are deliberately out of this: it measures what the tracked
+  // hours earned, and a typed line has no hours behind it to divide by.
+  const effRate = invMinutes > 0 ? tasksAmount / (invMinutes / 60) : 0;
   // Not ready still means clickable — the tap is how the button explains
   // which of the two prerequisites is missing.
-  const docReady = Boolean((settings.clientName || '').trim() && d.invTasks.length);
+  const docReady = Boolean(
+    (settings.clientName || '').trim() && (d.invTasks.length || d.invLines.length)
+  );
 
   const summary = `
   <div class="card inv-card">
@@ -548,6 +579,8 @@ function invoiceView(d, ui) {
       )
       .join('') || '<div class="menu-empty">Nothing unbilled left.</div>';
 
+  const lineCards = d.invLines.map((l) => lineItemCard(l, d, ui)).join('');
+
   const invSessions = d.sessions.filter((s) => d.invTasks.some((t) => t.id === s.taskId));
   const sessionRows = invSessions
     .map(
@@ -564,13 +597,16 @@ function invoiceView(d, ui) {
 
   return (
     summary +
-    '<div class="caption block-caption">TASKS ON THIS INVOICE</div>' +
-    `<ul class="task-list">${cards}</ul>` +
-    (d.invTasks.length ? '' : '<div class="empty-note">No tasks yet — add one below.</div>') +
+    '<div class="caption block-caption">ITEMS ON THIS INVOICE</div>' +
+    `<ul class="task-list">${cards}${lineCards}</ul>` +
+    (d.invTasks.length || d.invLines.length
+      ? ''
+      : '<div class="empty-note">Nothing on this invoice yet — add something below.</div>') +
     `<span class="pop block-pop add-pop" data-popup>
       <button class="dashed-btn" data-action="toggle-add-menu">+ Add unbilled task</button>
       <div class="menu full-menu"${ui.addMenuOpen ? '' : ' hidden'}>${addChoices}</div>
     </span>` +
+    newLineBlock(d, ui) +
     `<div class="inv-sessions">
       <div class="row-between inv-sessions-head">
         <span class="caption">SESSIONS ON THIS INVOICE</span>
@@ -579,6 +615,77 @@ function invoiceView(d, ui) {
       ${ui.sessionsOpen ? sessionRows || '<div class="empty-note slim">Nothing billed yet.</div>' : ''}
     </div>`
   );
+}
+
+/** A manual line on the invoice. Tapping it opens the editor, the same way an
+ *  unbilled task card does — there is nowhere else to change these values. */
+function lineItemCard(line, d, ui) {
+  const editing = ui.editLine === line.id;
+  const minutes = lineMinutes(line);
+
+  if (editing) {
+    return `
+    <li class="task-card editing line-card">
+      <input id="edit-line-desc" class="input grow small task-name-input" value="${esc(line.description)}" maxlength="120">
+      <div class="line-fields">
+        <span class="line-field">
+          <input id="edit-line-hours" type="number" min="0" step="0.25" class="input small grow" placeholder="Hours" inputmode="decimal" value="${line.hours == null ? '' : esc(String(line.hours))}">
+        </span>
+        <span class="line-field">
+          <input id="edit-line-amount" type="number" step="0.01" class="input small grow" placeholder="Amount" inputmode="decimal" value="${line.amount == null ? '' : esc(String(line.amount))}">
+        </span>
+      </div>
+      <div class="hint">${rateHint(d)}</div>
+      <div class="task-editor">
+        <div class="task-edit-row">
+          <button class="btn-danger-sm" data-action="delete-line-item" data-id="${line.id}">Delete</button>
+          <button class="btn-primary-sm" data-action="save-line-item" data-id="${line.id}">Save</button>
+        </div>
+      </div>
+    </li>`;
+  }
+
+  return `
+  <li class="task-card line-card" data-action="open-line-editor" data-id="${line.id}">
+    <div class="task-name">${esc(line.description)}</div>
+    <div class="task-bottom">
+      <span class="pill st-manual">Line item</span>
+      <span class="task-figures">
+        ${minutes ? `<span>${formatMinutes(minutes)}</span>` : ''}
+        <strong class="amount">${money(d.lineAmount(line))}</strong>
+      </span>
+    </div>
+  </li>`;
+}
+
+/** Explains what an empty Amount will charge — the one non-obvious rule in
+ *  the form. */
+function rateHint(d) {
+  return `Leave Amount blank to bill the hours at ${money(Number(d.settings.rate) || 0)}/hr.`;
+}
+
+/** The inline creator, styled after the unbilled view's new-task block. */
+function newLineBlock(d, ui) {
+  if (!ui.newLineOpen) {
+    return '<button class="dashed-btn new-line-btn" data-action="toggle-new-line">+ Add line item</button>';
+  }
+  return `
+  <div class="line-form">
+    <input id="new-line-desc" class="input grow" placeholder="Description" maxlength="120">
+    <div class="line-fields">
+      <span class="line-field">
+        <input id="new-line-hours" type="number" min="0" step="0.25" class="input small grow" placeholder="Hours" inputmode="decimal">
+      </span>
+      <span class="line-field">
+        <input id="new-line-amount" type="number" step="0.01" class="input small grow" placeholder="Amount" inputmode="decimal">
+      </span>
+    </div>
+    <div class="hint">${rateHint(d)}</div>
+    <div class="task-edit-row">
+      <button class="btn-muted-sm" data-action="toggle-new-line">Cancel</button>
+      <button class="btn-primary-sm" data-action="create-line-item">Add</button>
+    </div>
+  </div>`;
 }
 
 // ---------- Bottom slot ----------

@@ -1168,6 +1168,48 @@ input::-webkit-inner-spin-button {
   margin-top: 12px;
 }
 
+/* --- Manual line items --- */
+
+.st-manual {
+  background: var(--input);
+  color: var(--text-dim);
+}
+
+.new-line-btn,
+.line-form {
+  margin-top: 10px;
+}
+
+/* The creator is a card in the same shape as the item it will become. */
+.line-form {
+  padding: 15px;
+  border-radius: 20px;
+  background: var(--selected);
+}
+
+.line-form .input {
+  width: 100%;
+}
+
+.line-fields {
+  display: flex;
+  gap: 8px;
+}
+
+.line-form .line-fields {
+  margin-top: 8px;
+}
+
+.line-field {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+}
+
+.line-form .task-edit-row {
+  margin-top: 12px;
+}
+
 .inv-sessions {
   margin-top: 20px;
 }

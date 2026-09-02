@@ -1,5 +1,5 @@
 // invoice-doc.js — the client-facing invoice document: an A4 sheet built from
-// the tasks on one invoice. Same rules as render.js: HTML strings only, no
+// the tasks and manual lines on one invoice. Same rules as render.js: HTML strings only, no
 // listeners, every control carries a data-action.
 //
 // The sheet is a true A4 box (`aspect-ratio: 210/297`) and every length inside
@@ -11,6 +11,8 @@ import {
   minutesFor,
   billedMinutesFor,
   amountFor,
+  lineItemAmount,
+  lineItemUsesRate,
   decimalHours,
   docDate,
   money,
@@ -127,21 +129,36 @@ export function docSlug(number) {
 
 /** Every value the sheet shows, derived once and shared by all its pages. */
 function docModel(data, ui, account) {
-  const { tasks, sessions, settings, invoices } = data;
+  const { tasks, sessions, settings, invoices, lineItems } = data;
   const invoice = invoices.find((i) => i.id === ui.bucket);
   if (!invoice) return null;
 
   const rate = Number(settings.rate) || 0;
-  const lines = tasks
+  const taskLines = tasks
     .filter((t) => t.invoiceId === invoice.id)
     .map((task) => {
       const raw = minutesFor(sessions, task.id);
       return {
         name: task.name,
-        minutes: billedMinutesFor(task, raw, settings, ui.showBillable),
+        hours: decimalHours(billedMinutesFor(task, raw, settings, ui.showBillable)),
+        rate: money(rate),
         amount: amountFor(task, raw, settings, ui.showBillable)
       };
     });
+
+  // Manual lines print after the tracked work, in the order they were added.
+  // A flat-amount line leaves Hours and Rate blank rather than printing
+  // figures that don't multiply out to what it charges.
+  const manualLines = lineItems
+    .filter((l) => l.invoiceId === invoice.id)
+    .map((line) => ({
+      name: line.description,
+      hours: line.hours ? decimalHours(Number(line.hours) * 60) : '',
+      rate: lineItemUsesRate(line) ? money(rate) : '',
+      amount: lineItemAmount(line, settings)
+    }));
+
+  const lines = [...taskLines, ...manualLines];
 
   return {
     number: invoice.number,
@@ -149,7 +166,6 @@ function docModel(data, ui, account) {
     issued: docDate(invoice.issued || todayIso()),
     business: businessName(account, settings),
     client: (settings.clientName || '').trim(),
-    rate: money(rate),
     lines,
     // Balance due is the invoice total, PAID or not — the document states what
     // was billed, and the SENT/PAID state lives in the app, not on paper.
@@ -189,12 +205,12 @@ const TABLE_HEAD = `
     <span class="doc-col-amount">Amount</span>
   </div>`;
 
-function lineRow(line, rate) {
+function lineRow(line) {
   return `
     <div class="doc-row">
       <span class="doc-col-item doc-line-name">${esc(line.name)}</span>
-      <span class="doc-col-hours doc-num">${esc(decimalHours(line.minutes))}</span>
-      <span class="doc-col-rate doc-num">${esc(rate)}</span>
+      <span class="doc-col-hours doc-num">${esc(line.hours)}</span>
+      <span class="doc-col-rate doc-num">${esc(line.rate)}</span>
       <span class="doc-col-amount doc-line-amount">${esc(money(line.amount))}</span>
     </div>`;
 }
@@ -214,7 +230,7 @@ function sheet(doc, page, first, last) {
   <div class="doc-sheet">
     ${sheetHeader(doc, first)}
     ${TABLE_HEAD}
-    ${page.rows.map((line) => lineRow(line, doc.rate)).join('')}
+    ${page.rows.map((line) => lineRow(line)).join('')}
     ${last ? totalRow(doc) : ''}
   </div>`;
 }
