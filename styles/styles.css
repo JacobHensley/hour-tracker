@@ -1846,7 +1846,7 @@ button:disabled {
   display: flex;
   align-items: baseline;
   gap: 2.762cqw;
-  padding: 3.039cqw 0;
+  padding: 2.4cqw 0;
   border-bottom: 0.276cqw solid var(--paper-rule);
   font-size: 3.039cqw;
 }

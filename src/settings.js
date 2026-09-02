@@ -3,6 +3,7 @@
 // render.js: HTML strings only, no listeners, every control has a data-action.
 
 import { relativeTime, formatBytes } from './billing.js';
+import { accountBusinessName } from './invoice-doc.js';
 
 /** Escapes text for safe interpolation into an innerHTML template. */
 function esc(value) {
@@ -153,6 +154,18 @@ export function settingsScreen(data, ui) {
       </div>`
     : `<button class="dashed-btn import-btn" data-action="pick-import-file"${busy ? ' disabled' : ''}>Choose a backup file</button>`;
 
+  // Blank means "whatever the account is called"; the placeholder shows what
+  // that resolves to, so the field is an override rather than a mystery.
+  const billFrom = `
+    <div class="caption settings-caption">BILL FROM</div>
+    <div class="settings-card">
+      <input id="business-name-input" class="input client-input" data-setting="businessName" value="${esc(
+        data.settings.businessName || ''
+      )}" placeholder="${esc(accountBusinessName(account) || 'Your name')}" maxlength="120">
+      <div class="settings-row-desc spaced">The name your invoices are issued under. Leave it empty to use your
+        account name.</div>
+    </div>`;
+
   const billTo = `
     <div class="caption settings-caption">BILL TO</div>
     <div class="settings-card">
@@ -205,6 +218,7 @@ export function settingsScreen(data, ui) {
     </div>
     <div class="screen-body">
       ${accountCard}
+      ${billFrom}
       ${billTo}
       ${backups}
       ${dangerZone}

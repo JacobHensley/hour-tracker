@@ -45,7 +45,7 @@ const HEADER_NO_BIZ_H = 41; // …signed out, with no name to print
 const CONT_HEADER_H = 13; // continuation sheets carry the number alone
 const BILL_TO_H = 49;
 const TABLE_HEAD_H = 39;
-const ROW_BASE = 20; // padding + rule, without the name itself
+const ROW_BASE = 15.4; // padding + rule, without the name itself
 const ROW_LINE = 13.4; // one wrapped line of a task name
 const TOTAL_H = 29;
 
@@ -95,14 +95,24 @@ function paginate(lines, hasBusinessName) {
 
 // ---------- Content ----------
 
-/** The name the invoice is issued under: the signed-in user's display name,
- *  the email's local part when that is empty, nothing when signed out. */
-function businessName(account) {
+/** The name the invoice is issued under: the Bill from setting when it is
+ *  set — it overrides the account entirely, so it works signed out too — then
+ *  the signed-in user's display name, then the email's local part. */
+function businessName(account, settings) {
+  const chosen = ((settings && settings.businessName) || '').trim();
+  if (chosen) return chosen;
   if (!account || account.anonymous) return '';
   const name = (account.displayName || '').trim();
   if (name) return name;
   const email = account.email || '';
   return email.includes('@') ? email.split('@')[0] : '';
+}
+
+/** What `businessName` would fall back to with the setting empty — shown as
+ *  the Bill from field's placeholder, so the invoice's name is never a
+ *  surprise. */
+export function accountBusinessName(account) {
+  return businessName(account, null);
 }
 
 /** The filename a download takes: `INV-0002` → `inv-0002`. */
@@ -137,7 +147,7 @@ function docModel(data, ui, account) {
     number: invoice.number,
     // A draft has no issue date yet; it reads as today until it is sent.
     issued: docDate(invoice.issued || todayIso()),
-    business: businessName(account),
+    business: businessName(account, settings),
     client: (settings.clientName || '').trim(),
     rate: money(rate),
     lines,

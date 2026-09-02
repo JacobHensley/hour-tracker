@@ -725,8 +725,8 @@ $('app').addEventListener('change', (event) => {
 
   const key = event.target.dataset.setting;
   if (!key) return;
-  // The billing rules are numbers; the Bill to name is the one text setting.
-  if (key === 'clientName') {
+  // The billing rules are numbers; the Bill from / Bill to names are text.
+  if (key === 'clientName' || key === 'businessName') {
     data.settings[key] = event.target.value.trim();
   } else {
     const value = Number(event.target.value);
