@@ -300,6 +300,18 @@ async function connect(refreshToken) {
   );
 }
 
+// The app's Connect button copies the same link it opens, for when Scriptable
+// opens without passing the link's contents on.
+async function connectFromClipboard() {
+  const match = /[?&]connect=([^&\s]+)/.exec(Pasteboard.pasteString() || '');
+  if (!match) {
+    return showMessage('Nothing to connect with', 'In the Hours app, open Settings and tap Connect. Then come back and tap Connect here.');
+  }
+  await connect(decodeURIComponent(match[1]));
+  // The link signs in to the account, so do not leave it on the clipboard
+  if (isConnected()) Pasteboard.copyString('');
+}
+
 async function changeInterval() {
   const alert = new Alert();
   alert.title = 'Minutes per press';
@@ -468,7 +480,10 @@ async function showMenu() {
     ['Preview widget', () => buildWidget().presentSmall()]
   ];
   if (isConnected()) choices.push(['Disconnect', async () => forgetAccount()]);
-  else choices.push(['Change minutes per press', changeInterval]);
+  else {
+    choices.unshift(['Connect to the app', connectFromClipboard]);
+    choices.push(['Change minutes per press', changeInterval]);
+  }
 
   for (const [title] of choices) menu.addAction(title);
   menu.addCancelAction('Close');

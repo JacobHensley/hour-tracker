@@ -185,6 +185,20 @@ $('copy-script').addEventListener('click', () => {
   navigator.clipboard.writeText(widgetScript).then(() => toast('Widget script copied.'), fail);
 });
 
+// Copies the link before opening it, so the script's own Connect option can
+// read it if Scriptable opens without passing it on.
+$('connect').addEventListener('click', async (event) => {
+  event.preventDefault();
+  const link = $('connect').href;
+  try {
+    await navigator.clipboard.writeText(link);
+    toast('In Scriptable, run Hours and tap Connect to the app.');
+  } catch (error) {
+    fail(error);
+  }
+  location.href = link;
+});
+
 $('sign-in').addEventListener('click', async () => {
   try {
     await store.signIn(() =>

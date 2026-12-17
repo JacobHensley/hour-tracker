@@ -17,7 +17,8 @@ Needs iOS 17 and an up-to-date Scriptable.
 
 1. In the app, open **Settings** and tap **Copy script**. In Scriptable, create
    a script, paste, and name it `Hours`. The name matters: Connect looks for it.
-2. Back in the app's settings, tap **Connect**. Skip this to try the widget on
+2. Back in the app's settings, tap **Connect**. If Scriptable opens without
+   asking to connect, run `Hours` there and tap **Connect to the app**. Skip this to try the widget on
    its own; presses stay on the phone and sync once you do connect.
 3. Add a small Scriptable widget to the Home Screen, then edit it and choose
    `Hours` as the script. The rectangular and circular Lock Screen widgets work
