@@ -101,11 +101,14 @@ li + li {
   letter-spacing: -0.02em;
 }
 
-.timer,
 .row {
   display: flex;
   align-items: center;
   justify-content: space-between;
+}
+
+.row + .row {
+  margin-top: 10px;
 }
 
 .row + .muted {
@@ -163,7 +166,16 @@ button {
   text-decoration: none;
 }
 
-.secondary.running {
+.secondary:disabled,
+.quiet:disabled {
+  opacity: 0.5;
+}
+
+.wide {
+  width: 100%;
+}
+
+.secondary.stop {
   background: var(--danger-bg);
   color: var(--danger);
 }
@@ -172,6 +184,45 @@ button {
   padding: 8px 0;
   color: var(--accent);
   font-weight: 700;
+}
+
+.kinds {
+  display: flex;
+  gap: 4px;
+  margin: 12px 0;
+  padding: 4px;
+  border-radius: 12px;
+  background: var(--input);
+}
+
+.kinds label {
+  flex: 1;
+}
+
+/* Covered by the label, but still reachable by keyboard */
+.kinds input {
+  position: absolute;
+  width: 1px;
+  padding: 0;
+  opacity: 0;
+}
+
+.kinds span {
+  display: block;
+  padding: 8px;
+  border-radius: 9px;
+  color: var(--muted);
+  font-weight: 700;
+  text-align: center;
+}
+
+.kinds input:checked + span {
+  background: var(--page);
+  color: var(--text);
+}
+
+.kinds input:focus-visible + span {
+  outline: 2px solid var(--accent);
 }
 
 .buttons {
@@ -189,7 +240,26 @@ input {
   text-align: right;
 }
 
+input[type='date'] {
+  width: auto;
+}
+
 /* ---------- Entries ---------- */
+
+details {
+  margin-top: 22px;
+  border-top: 1px solid var(--divider);
+}
+
+summary {
+  display: flex;
+  justify-content: space-between;
+  padding: 14px 0;
+  color: var(--muted);
+  font-size: 13px;
+  font-weight: 700;
+  cursor: pointer;
+}
 
 .entry {
   display: flex;
@@ -198,7 +268,7 @@ input {
   border-top: 1px solid var(--divider);
 }
 
-.entry-source {
+.entry-label {
   flex: 1;
   color: var(--muted);
   font-size: 13px;

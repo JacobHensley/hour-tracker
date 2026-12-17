@@ -5,11 +5,16 @@ import {
   lockedUntil,
   startOfDay,
   startOfWeek,
-  minutesSince,
+  totalMinutes,
+  between,
+  periodsOf,
+  timerElapsed,
   formatMinutes,
   formatClock,
   formatTime,
-  formatDay
+  formatDate,
+  formatDay,
+  toDateInput
 } from './hours.js';
 import * as store from './firebase.js';
 
@@ -18,30 +23,61 @@ const DEFAULT_INTERVAL = 30;
 const MAX_INTERVAL = 720;
 const SCRIPT_NAME = 'Hours';
 const SCRIPT_URL = 'scriptable/Hours.js';
+const SOURCE_LABELS = { button: 'Button', timer: 'Timer', manual: 'Manual' };
 
 const $ = (id) => document.getElementById(id);
 
 const state = {
-  entries: null, // null until the first snapshot
+  // Null until their first snapshots. Meetings never count towards the hours.
+  entries: null,
+  meetings: null,
   intervalMinutes: DEFAULT_INTERVAL,
-  // The running timer stays on this device
-  timerStartedAt: Number(localStorage.getItem(TIMER_KEY)) || 0
+  resets: [], // when each new period began, oldest first
+  timer: loadTimer()
 };
 
 let widgetScript = '';
 
+// ---------- Timer storage ----------
+
+// The timer stays on this device: { startedAt, pausedAt, pausedTotal, kind },
+// where kind is the collection it will be logged to.
+
+function loadTimer() {
+  const saved = JSON.parse(localStorage.getItem(TIMER_KEY));
+  // Earlier versions stored only the start time
+  if (typeof saved === 'number') return { startedAt: saved, pausedAt: 0, pausedTotal: 0, kind: 'entries' };
+  return saved;
+}
+
+function setTimer(timer) {
+  state.timer = timer;
+  if (timer) localStorage.setItem(TIMER_KEY, JSON.stringify(timer));
+  else localStorage.removeItem(TIMER_KEY);
+  paintClock();
+}
+
 // ---------- Painting ----------
+
+const isLoaded = () => Boolean(state.entries && state.meetings);
 
 function paint() {
   const now = Date.now();
   const entries = state.entries || [];
+  const meetings = state.meetings || [];
+  const [current] = periodsOf(state.resets);
 
-  $('today').textContent = formatMinutes(minutesSince(entries, startOfDay(now)));
-  $('week').textContent = `${formatMinutes(minutesSince(entries, startOfWeek(now)))} this week`;
+  $('today').textContent = formatMinutes(totalMinutes(between(entries, startOfDay(now))));
+  $('week').textContent = `${formatMinutes(totalMinutes(between(entries, startOfWeek(now))))} this week`;
   $('interval').value = state.intervalMinutes;
 
+  $('period').textContent = current.start ? `Since ${formatDate(current.start)}` : 'All time';
+  $('period-hours').textContent = formatMinutes(totalMinutes(between(entries, current.start)));
+  $('period-meetings').textContent = formatMinutes(totalMinutes(between(meetings, current.start)));
+  $('reset').disabled = $('add').disabled = !isLoaded();
+
   paintClock();
-  paintEntries(entries);
+  paintEntries();
 }
 
 /** The parts that change with time alone, repainted every second. */
@@ -49,42 +85,73 @@ function paintClock() {
   const now = Date.now();
   const until = lockedUntil(state.entries || [], now);
 
-  $('log').disabled = !state.entries || until > 0;
+  $('log').disabled = !isLoaded() || until > 0;
   $('log').textContent = until
     ? `Logged until ${formatTime(until)}`
     : `Log ${formatMinutes(state.intervalMinutes)}`;
 
-  const running = state.timerStartedAt > 0;
-  $('clock').textContent = formatClock(running ? now - state.timerStartedAt : 0);
-  $('timer').textContent = running ? 'Stop' : 'Start';
-  $('timer').disabled = !state.entries;
-  $('timer').classList.toggle('running', running);
+  const { timer } = state;
+  $('clock').textContent = formatClock(timer ? timerElapsed(timer, now) : 0);
+  $('timer-state').textContent = timer && timer.pausedAt ? 'Timer · Paused' : 'Timer';
+  $('start').hidden = Boolean(timer);
+  $('pause').hidden = $('stop').hidden = !timer;
+  $('pause').textContent = timer && timer.pausedAt ? 'Resume' : 'Pause';
+  $('stop').disabled = !isLoaded();
+  if (timer) $('timer-form').elements.kind.value = timer.kind;
 }
 
-function paintEntries(entries) {
-  if (!entries.length) {
-    $('entries').innerHTML = `<p class="empty">${state.entries ? 'Nothing logged yet.' : 'Loading…'}</p>`;
+/** One period's entries, newest first, under a heading for each day. */
+function entriesHtml(rows) {
+  let day = null;
+  let html = '';
+  for (const row of rows) {
+    if (startOfDay(row.startedAt) !== day) {
+      day = startOfDay(row.startedAt);
+      const hours = rows.filter((other) => other.kind === 'entries' && startOfDay(other.startedAt) === day);
+      html += `<h2>${formatDay(day)}<span>${formatMinutes(totalMinutes(hours))}</span></h2>`;
+    }
+    const label = SOURCE_LABELS[row.source] || '';
+    html += `
+      <div class="entry">
+        <span class="entry-label">${row.kind === 'meetings' ? `<b>Meeting</b> · ${label}` : label}${
+          row.source === 'manual' ? '' : ` · ${formatTime(row.startedAt)}`
+        }</span>
+        <span class="entry-minutes">${formatMinutes(row.minutes)}</span>
+        <button class="delete" data-kind="${row.kind}" data-delete="${row.id}" aria-label="Delete entry">×</button>
+      </div>`;
+  }
+  return html;
+}
+
+function paintEntries() {
+  if (!isLoaded()) {
+    $('entries').innerHTML = '<p class="empty">Loading…</p>';
     return;
   }
 
-  let day = null;
-  let html = '';
-  for (const entry of [...entries].sort((a, b) => b.startedAt - a.startedAt)) {
-    if (startOfDay(entry.startedAt) !== day) {
-      day = startOfDay(entry.startedAt);
-      const total = entries
-        .filter((other) => startOfDay(other.startedAt) === day)
-        .reduce((sum, other) => sum + other.minutes, 0);
-      html += `<h2>${formatDay(day)}<span>${formatMinutes(total)}</span></h2>`;
-    }
+  const all = ['entries', 'meetings']
+    .flatMap((kind) => state[kind].map((entry) => ({ ...entry, kind })))
+    .sort((a, b) => b.startedAt - a.startedAt);
+  const [current, ...earlier] = periodsOf(state.resets);
+
+  // Rebuilding would close any earlier period being looked at
+  const open = new Set([...document.querySelectorAll('#entries details[open]')].map((el) => el.dataset.start));
+
+  let html = entriesHtml(between(all, current.start)) || '<p class="empty">Nothing logged yet.</p>';
+  earlier.forEach((period, i) => {
+    const rows = between(all, period.start, period.end);
+    const sum = (kind) => formatMinutes(totalMinutes(rows.filter((row) => row.kind === kind)));
+    const start = period.start || (rows.length ? rows[rows.length - 1].startedAt : period.end);
     html += `
-      <div class="entry">
-        <span class="entry-time">${formatTime(entry.startedAt)}</span>
-        <span class="entry-source">${entry.source === 'timer' ? 'Timer' : 'Button'}</span>
-        <span class="entry-minutes">${formatMinutes(entry.minutes)}</span>
-        <button class="delete" data-delete="${entry.id}" aria-label="Delete entry">×</button>
-      </div>`;
-  }
+      <details data-start="${period.start}"${open.has(String(period.start)) ? ' open' : ''}>
+        <summary>
+          <span>${formatDate(start)} – ${formatDate(period.end)}</span>
+          <span>${sum('entries')} · ${sum('meetings')} meetings</span>
+        </summary>
+        ${i === 0 ? '<button class="quiet" data-undo-reset>Undo this reset</button>' : ''}
+        ${entriesHtml(rows)}
+      </details>`;
+  });
   $('entries').innerHTML = html;
 }
 
@@ -114,43 +181,88 @@ const fail = (error) => toast(error.message);
 
 /** Shown at once rather than when the snapshot lands, so a fast second tap
  *  already sees the first. */
-function add(entry) {
+function add(kind, entry) {
   const withId = { id: store.createId(), ...entry };
-  state.entries = [...state.entries, withId];
-  store.addEntry(withId).catch(fail);
+  state[kind] = [...state[kind], withId];
+  store.addEntry(kind, withId).catch(fail);
+  if (entry.startedAt < periodsOf(state.resets)[0].start) {
+    toast('Added to an earlier period, because it is from before your last reset.');
+  }
   paint();
 }
 
 $('log').addEventListener('click', () => {
   const now = Date.now();
   if (lockedUntil(state.entries, now)) return;
-  add({ startedAt: now, minutes: state.intervalMinutes, source: 'button' });
+  add('entries', { startedAt: now, minutes: state.intervalMinutes, source: 'button' });
 });
 
-$('timer').addEventListener('click', () => {
-  const startedAt = state.timerStartedAt;
-  if (!startedAt) {
-    state.timerStartedAt = Date.now();
-    localStorage.setItem(TIMER_KEY, state.timerStartedAt);
-    paintClock();
-    return;
-  }
+$('start').addEventListener('click', () => {
+  const kind = $('timer-form').elements.kind.value;
+  setTimer({ startedAt: Date.now(), pausedAt: 0, pausedTotal: 0, kind });
+});
 
-  state.timerStartedAt = 0;
-  localStorage.removeItem(TIMER_KEY);
-  const minutes = Math.round((Date.now() - startedAt) / 60000);
-  if (minutes) {
-    add({ startedAt, minutes, source: 'timer' });
-  } else {
-    toast('Under a minute, so nothing was logged.');
-    paintClock();
-  }
+$('pause').addEventListener('click', () => {
+  const { timer } = state;
+  const now = Date.now();
+  if (timer.pausedAt) setTimer({ ...timer, pausedAt: 0, pausedTotal: timer.pausedTotal + now - timer.pausedAt });
+  else setTimer({ ...timer, pausedAt: now });
+});
+
+$('stop').addEventListener('click', () => {
+  const { timer } = state;
+  const minutes = Math.round(timerElapsed(timer, Date.now()) / 60000);
+  setTimer(null);
+  if (minutes) add(timer.kind, { startedAt: timer.startedAt, minutes, source: 'timer' });
+  else toast('Under a minute, so nothing was logged.');
+});
+
+$('timer-form').addEventListener('change', (event) => {
+  if (state.timer) setTimer({ ...state.timer, kind: event.target.value });
+});
+
+$('add').addEventListener('click', () => {
+  const form = $('add-form');
+  form.reset();
+  form.elements.date.value = form.elements.date.max = toDateInput(Date.now());
+  $('add-dialog').showModal();
+});
+
+$('cancel-add').addEventListener('click', () => $('add-dialog').close());
+
+$('add-form').addEventListener('submit', (event) => {
+  event.preventDefault();
+  const { kind, date, hours, minutes } = $('add-form').elements;
+  const total = Math.round(Number(hours.value) * 60 + Number(minutes.value));
+  if (total < 1 || total > 24 * 60) return toast('Enter between 1 minute and 24 hours.');
+
+  // Today's go in at the current time, which keeps them after a reset made
+  // earlier today. Other days have no time, so they sit at noon.
+  const isToday = date.value === toDateInput(Date.now());
+  const startedAt = isToday ? Date.now() : new Date(`${date.value}T12:00`).getTime();
+  $('add-dialog').close();
+  add(kind.value, { startedAt, minutes: total, source: 'manual' });
+});
+
+function saveResets(resets) {
+  state.resets = resets;
+  store.saveSettings({ resets }).catch(fail);
+  paint();
+}
+
+$('reset').addEventListener('click', () => {
+  if (!confirm('Start a new month? Totals go back to zero, and everything so far moves to a past period below.')) return;
+  saveResets([...state.resets, Date.now()]);
 });
 
 $('entries').addEventListener('click', (event) => {
-  const id = event.target.dataset.delete;
+  if ('undoReset' in event.target.dataset) {
+    if (confirm('Undo this reset? Its hours join the current total again.')) saveResets(state.resets.slice(0, -1));
+    return;
+  }
+  const { kind, delete: id } = event.target.dataset;
   if (!id || !confirm('Delete this entry?')) return;
-  store.deleteEntry(id).catch(fail);
+  store.deleteEntry(kind, id).catch(fail);
 });
 
 $('interval').addEventListener('change', () => {
@@ -216,17 +328,19 @@ $('sign-out').addEventListener('click', () => store.signOut().catch(fail));
 
 store.start({
   onAccount() {
-    state.entries = null;
+    state.entries = state.meetings = null;
     state.intervalMinutes = DEFAULT_INTERVAL;
+    state.resets = [];
     paint();
     paintAccount();
   },
-  onEntries(entries) {
-    state.entries = entries;
+  onEntries(kind, entries) {
+    state[kind] = entries;
     paint();
   },
   onSettings(settings) {
     state.intervalMinutes = settings.intervalMinutes || DEFAULT_INTERVAL;
+    state.resets = settings.resets || [];
     paint();
   },
   onError: fail

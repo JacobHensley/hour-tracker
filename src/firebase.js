@@ -1,7 +1,11 @@
 // firebase.js: auth, live subscriptions, and every Firestore write.
 //
 //   users/{uid}/entries/{id}    { startedAt, minutes, source }
-//   users/{uid}/settings/app    { intervalMinutes }
+//   users/{uid}/meetings/{id}   the same, for meeting time
+//   users/{uid}/settings/app    { intervalMinutes, resets }
+//
+// Meetings have their own collection so the widget, which reads only entries,
+// never counts them.
 
 import { initializeApp } from 'https://www.gstatic.com/firebasejs/10.12.2/firebase-app.js';
 import {
@@ -44,15 +48,16 @@ const db = initializeFirestore(app, {
   localCache: persistentLocalCache({ tabManager: persistentSingleTabManager() })
 });
 
-const entriesCol = () => collection(db, 'users', auth.currentUser.uid, 'entries');
+/** `name` is 'entries' or 'meetings'. */
+const col = (name) => collection(db, 'users', auth.currentUser.uid, name);
 const settingsRef = () => doc(db, 'users', auth.currentUser.uid, 'settings', 'app');
 
 export function createId() {
   return Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
 }
 
-export const addEntry = ({ id, ...fields }) => setDoc(doc(entriesCol(), id), fields);
-export const deleteEntry = (id) => deleteDoc(doc(entriesCol(), id));
+export const addEntry = (name, { id, ...fields }) => setDoc(doc(col(name), id), fields);
+export const deleteEntry = (name, id) => deleteDoc(doc(col(name), id));
 export const saveSettings = (patch) => setDoc(settingsRef(), patch, { merge: true });
 
 /** The credential the widget signs in with. Firebase refresh tokens can be
@@ -101,10 +106,12 @@ export function start({ onAccount, onEntries, onSettings, onError }) {
     }
 
     unsubscribers = [
-      onSnapshot(
-        entriesCol(),
-        (snap) => onEntries(snap.docs.map((d) => ({ id: d.id, ...d.data() }))),
-        onError
+      ...['entries', 'meetings'].map((name) =>
+        onSnapshot(
+          col(name),
+          (snap) => onEntries(name, snap.docs.map((d) => ({ id: d.id, ...d.data() }))),
+          onError
+        )
       ),
       onSnapshot(settingsRef(), (snap) => onSettings(snap.data() || {}), onError)
     ];

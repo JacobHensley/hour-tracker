@@ -8,8 +8,15 @@ opening anything.
 **The button rule:** a press logs the interval (30 minutes by default) and
 covers you for that long. Pressing again before it is up logs nothing.
 
-The timer is separate. It runs on the device that started it and logs the time
+The timer can be paused. It runs on the device that started it and logs the time
 it measured, even if a button press covers some of the same minutes.
+
+Time can also be added by hand for today or any past day. Timed and manual
+time can be marked as **Meeting**, which has its own total and never counts
+towards the work hours or the widget.
+
+**New month** sets the running totals back to zero. Nothing is deleted: earlier
+periods stay in the list with their totals, and the latest reset can be undone.
 
 ## Set up the widget
 
@@ -65,9 +72,13 @@ project id, because a Scriptable script has to stand alone. Change both places.
 ## Data
 
 ```
-users/{uid}/entries/{id}    { startedAt: epoch ms, minutes, source: "button" | "timer" }
-users/{uid}/settings/app    { intervalMinutes }
+users/{uid}/entries/{id}    { startedAt: epoch ms, minutes, source: "button" | "timer" | "manual" }
+users/{uid}/meetings/{id}   the same, for meeting time
+users/{uid}/settings/app    { intervalMinutes, resets: [epoch ms] }
 ```
+
+Meetings are a separate collection because the widget sums everything in
+`entries`.
 
 Without a Google sign-in the app uses an anonymous account tied to the browser,
 so clearing site data loses the hours. Signing in links that account and keeps

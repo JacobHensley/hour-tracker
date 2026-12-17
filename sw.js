@@ -1,4 +1,4 @@
-const CACHE = 'hour-tracker-v18';
+const CACHE = 'hour-tracker-v19';
 const ASSETS = [
   './',
   './index.html',
