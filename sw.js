@@ -1,16 +1,13 @@
-const CACHE = 'hour-tracker-v17';
+const CACHE = 'hour-tracker-v18';
 const ASSETS = [
   './',
   './index.html',
   './manifest.json',
   './styles/styles.css',
   './src/app.js',
-  './src/billing.js',
-  './src/state.js',
-  './src/render.js',
-  './src/settings.js',
-  './src/invoice-doc.js',
+  './src/hours.js',
   './src/firebase.js',
+  './scriptable/Hours.js',
   './assets/icon-192.png',
   './assets/icon-512.png'
 ];

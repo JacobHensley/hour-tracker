@@ -1,5 +1,5 @@
 {
-  "name": "Hour Tracker",
+  "name": "Hours",
   "short_name": "Hours",
   "start_url": "./index.html",
   "display": "standalone",

@@ -2,7 +2,7 @@
 <html lang="en">
   <head>
     <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
     <title>Hours</title>
 
     <link rel="manifest" href="manifest.json" />
@@ -12,39 +12,70 @@
     <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
     <meta name="apple-mobile-web-app-title" content="Hours" />
 
-    <link rel="preconnect" href="https://fonts.googleapis.com" />
-    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-    <link
-      rel="stylesheet"
-      href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap"
-    />
-
     <link rel="stylesheet" href="styles/styles.css" />
   </head>
 
   <body>
-    <div class="loading" id="loading">Connecting…</div>
-
-    <div class="signin" id="signin-screen" hidden></div>
-
-    <div class="app" id="app" hidden>
-      <header class="top">
-        <div class="title-row">
-          <span class="title">Hours</span>
-          <span class="account-slot" id="account-slot"></span>
-        </div>
-        <div class="chips" id="chip-rail"></div>
+    <main>
+      <header>
+        <h1>Hours</h1>
+        <button class="quiet" id="open-settings">Settings</button>
       </header>
 
-      <div class="scroll-body" id="scroll-body"></div>
+      <section class="card">
+        <div class="label">Today</div>
+        <div class="total" id="today">0m</div>
+        <div class="muted" id="week">0m this week</div>
+        <button class="primary" id="log" disabled>Log</button>
+      </section>
 
-      <div class="bottom-slot" id="bottom-slot"></div>
-      <div class="bottom-spacer"></div>
+      <section class="card timer">
+        <div>
+          <div class="label">Timer</div>
+          <div class="clock" id="clock">0:00:00</div>
+        </div>
+        <button class="secondary" id="timer" disabled>Start</button>
+      </section>
 
-      <!-- Full-frame surfaces over the app; the app keeps its state beneath. -->
-      <div class="screen" id="settings-screen" hidden></div>
-      <div class="screen doc-screen" id="doc-screen" hidden></div>
-    </div>
+      <section id="entries"></section>
+    </main>
+
+    <dialog id="settings">
+      <header>
+        <h1>Settings</h1>
+        <button class="quiet" id="close-settings">Done</button>
+      </header>
+
+      <section class="card">
+        <label class="row" for="interval">
+          <span>Minutes per press</span>
+          <input id="interval" type="number" inputmode="numeric" min="1" max="720" />
+        </label>
+        <p class="muted">Pressing again before that time is up logs nothing.</p>
+      </section>
+
+      <section class="card">
+        <div class="label">iPhone widget</div>
+        <ol>
+          <li>Copy the script, then paste it into a new Scriptable script named <b>Hours</b>.</li>
+          <li>Tap Connect to sync the widget with this app.</li>
+          <li>Add a small Scriptable widget to your Home Screen and choose <b>Hours</b>.</li>
+        </ol>
+        <div class="buttons">
+          <button class="secondary" id="copy-script">Copy script</button>
+          <a class="secondary" id="connect">Connect</a>
+        </div>
+      </section>
+
+      <section class="card">
+        <div class="label">Account</div>
+        <p id="account"></p>
+        <button class="secondary" id="sign-in">Sign in with Google</button>
+        <button class="secondary" id="sign-out" hidden>Sign out</button>
+      </section>
+    </dialog>
+
+    <div id="toast" role="status" popover="manual"></div>
 
     <script type="module" src="src/app.js"></script>
   </body>
