@@ -225,6 +225,11 @@ button {
   outline: 2px solid var(--accent);
 }
 
+.links {
+  display: flex;
+  gap: 18px;
+}
+
 .buttons {
   display: flex;
   gap: 8px;
@@ -268,6 +273,15 @@ summary {
   border-top: 1px solid var(--divider);
 }
 
+.entry-open {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  min-height: 44px;
+  padding: 0;
+  text-align: left;
+}
+
 .entry-label {
   flex: 1;
   color: var(--muted);
@@ -283,6 +297,13 @@ summary {
   height: 44px;
   color: var(--muted);
   font-size: 20px;
+}
+
+#toast-undo {
+  margin-left: 12px;
+  padding: 0;
+  color: #6d4fd0;
+  font-weight: 800;
 }
 
 .empty {

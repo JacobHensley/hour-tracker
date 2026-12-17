@@ -8,8 +8,12 @@ opening anything.
 **The button rule:** a press logs the interval (30 minutes by default) and
 covers you for that long. Pressing again before it is up logs nothing.
 
-The timer can be paused. It runs on the device that started it and logs the time
-it measured, even if a button press covers some of the same minutes.
+The timer can be paused and runs on the device that started it. A work timer
+leaves out any minutes a button press already covered, so using both never
+counts time twice. Stopping one that ran over six hours asks for the right
+length first, in case it was forgotten.
+
+Tap an entry to edit it. Deleting one can be undone for a few seconds.
 
 Time can also be added by hand for today or any past day. Timed and manual
 time can be marked as **Meeting**, which has its own total and never counts
@@ -17,6 +21,7 @@ towards the work hours or the widget.
 
 **New month** sets the running totals back to zero. Nothing is deleted: earlier
 periods stay in the list with their totals, and the latest reset can be undone.
+**Copy** puts a period's totals and daily breakdown on the clipboard as text.
 
 ## Set up the widget
 
@@ -31,7 +36,11 @@ Needs iOS 17 and an up-to-date Scriptable.
    `Hours` as the script. The rectangular and circular Lock Screen widgets work
    the same way; the one-line widget above the clock only shows today's total.
 
-Tapping the widget outside the button opens the app in the browser. A fork needs
+On the Home Screen widget, ↻ fetches changes made in the app, and the arrow
+beside the button takes back the current press. Medium and large sizes also
+show the total since the last **New month**.
+
+Tapping the widget anywhere else opens the app in the browser. A fork needs
 its own address in `APP_URL`, at the top of the script.
 
 Run the script inside Scriptable for a menu: log, undo the last press, preview,

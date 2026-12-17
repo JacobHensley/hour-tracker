@@ -1,7 +1,8 @@
 // Hours: a one-button Home Screen widget for Scriptable.
 //
 // Tapping the button logs a set number of minutes. Tapping again before those
-// minutes are up logs nothing. Run the script inside Scriptable for its menu.
+// minutes are up logs nothing, and the arrow beside it takes the press back.
+// Run the script inside Scriptable for its menu.
 //
 // Presses are saved on this phone first. Once connected from the Hours app
 // (Settings > Connect) they also sync to it.
@@ -15,6 +16,7 @@ const MAX_INTERVAL = 720;
 const TIMEOUT_SECONDS = 5;
 const RESYNC_MS = 10000;
 const DAY_MS = 24 * 60 * 60 * 1000;
+const EARLIER_MAX_AGE_MS = 6 * 60 * 60 * 1000;
 
 const REFRESH_TOKEN_KEY = 'hours-refresh-token';
 const SESSION_KEY = 'hours-session';
@@ -24,10 +26,22 @@ const statePath = files.joinPath(files.documentsDirectory(), 'hours-widget.json'
 
 // ---------- Saved state ----------
 
-// entries: [{ id, startedAt, minutes, source, sentAt }], sentAt 0 until synced
+// entries: [{ id, startedAt, minutes, source, sentAt }], sentAt 0 until synced.
+//   Only this week's and yesterday's, plus anything not synced.
+// removed: [{ id, sentAt }], undone presses the app may still have
+// periodStart: the app's last New month, 0 if there was none
+// earlier: { minutes, from, to, at }, the part of the period before entries
 
 function loadState() {
-  const empty = { intervalMinutes: DEFAULT_INTERVAL, entries: [], problem: '', syncedAt: 0 };
+  const empty = {
+    intervalMinutes: DEFAULT_INTERVAL,
+    entries: [],
+    removed: [],
+    periodStart: 0,
+    earlier: null,
+    problem: '',
+    syncedAt: 0
+  };
   if (!files.fileExists(statePath)) return empty;
   return { ...empty, ...JSON.parse(files.readString(statePath)) };
 }
@@ -67,6 +81,11 @@ function minutesSince(entries, start) {
     .reduce((sum, entry) => sum + entry.minutes, 0);
 }
 
+function periodMinutes({ entries, periodStart, earlier }) {
+  if (!earlier) return minutesSince(entries, periodStart);
+  return earlier.minutes + minutesSince(entries, Math.max(periodStart, earlier.to));
+}
+
 function formatMinutes(total) {
   const hours = Math.floor(total / 60);
   const minutes = total % 60;
@@ -78,6 +97,12 @@ function formatTime(time) {
   const formatter = new DateFormatter();
   formatter.useNoDateStyle();
   formatter.useShortTimeStyle();
+  return formatter.string(new Date(time));
+}
+
+function formatDate(time) {
+  const formatter = new DateFormatter();
+  formatter.dateFormat = 'MMM d';
   return formatter.string(new Date(time));
 }
 
@@ -138,6 +163,13 @@ async function firestore(session, path, options = {}) {
 }
 
 async function pushEntries(session) {
+  for (const { id } of loadState().removed.filter((entry) => !entry.sentAt)) {
+    await firestore(session, `/entries/${id}`, { method: 'DELETE' });
+    updateState((state) => {
+      state.removed.find((entry) => entry.id === id).sentAt = Date.now();
+    });
+  }
+
   for (const entry of loadState().entries.filter((entry) => !entry.sentAt)) {
     await firestore(session, `/entries/${entry.id}`, {
       method: 'PATCH',
@@ -156,29 +188,24 @@ async function pushEntries(session) {
   }
 }
 
-async function pullEntries(session) {
-  const startedAt = Date.now();
-  const since = Math.min(startOfWeek(startedAt), startedAt - DAY_MS);
-  const [rows, settings] = await Promise.all([
-    firestore(session, ':runQuery', {
-      method: 'POST',
-      body: {
-        structuredQuery: {
-          from: [{ collectionId: 'entries' }],
-          where: {
-            fieldFilter: {
-              field: { fieldPath: 'startedAt' },
-              op: 'GREATER_THAN_OR_EQUAL',
-              value: { integerValue: String(since) }
-            }
-          }
-        }
-      }
-    }),
-    firestore(session, '/settings/app')
-  ]);
+// Gets the entries from one time up to another.
+async function queryEntries(session, from, to) {
+  const compare = (op, time) => ({
+    fieldFilter: { field: { fieldPath: 'startedAt' }, op, value: { integerValue: String(time) } }
+  });
+  const filters = [compare('GREATER_THAN_OR_EQUAL', from)];
+  if (to) filters.push(compare('LESS_THAN', to));
 
-  const pulled = rows
+  const rows = await firestore(session, ':runQuery', {
+    method: 'POST',
+    body: {
+      structuredQuery: {
+        from: [{ collectionId: 'entries' }],
+        where: { compositeFilter: { op: 'AND', filters } }
+      }
+    }
+  });
+  return rows
     .filter((row) => row.document)
     .map(({ document }) => ({
       id: document.name.split('/').pop(),
@@ -187,27 +214,57 @@ async function pullEntries(session) {
       source: document.fields.source.stringValue,
       sentAt: 1
     }));
-  const pulledIds = new Set(pulled.map((entry) => entry.id));
+}
+
+// The rest of the month is only fetched now and then: it rarely changes, and
+// asking for it on every redraw would use up Firebase's free daily reads.
+async function pullEarlier(session, from, to, force) {
+  if (from >= to) return null;
+  const { earlier } = loadState();
+  const isCurrent = earlier && earlier.from === from && earlier.to === to;
+  if (isCurrent && !force && Date.now() - earlier.at < EARLIER_MAX_AGE_MS) return earlier;
+  const entries = await queryEntries(session, from, to);
+  return { minutes: minutesSince(entries, from), from, to, at: Date.now() };
+}
+
+async function pullEntries(session, force) {
+  const startedAt = Date.now();
+  // Reaches back at least a day, so a press from before midnight still counts
+  const since = startOfWeek(startedAt - DAY_MS);
+  const [pulled, settings] = await Promise.all([
+    queryEntries(session, since),
+    firestore(session, '/settings/app')
+  ]);
+
+  const fields = (settings && settings.fields) || {};
+  const resets = (fields.resets && fields.resets.arrayValue.values) || [];
+  const periodStart = resets.length ? Number(resets[resets.length - 1].integerValue) : 0;
+  const earlier = await pullEarlier(session, periodStart, since, force);
 
   updateState((state) => {
     // Keep what the server could not have known about when it answered
-    const newer = state.entries.filter(
-      (entry) => !pulledIds.has(entry.id) && (!entry.sentAt || entry.sentAt >= startedAt)
-    );
-    state.entries = [...pulled, ...newer];
-    const interval = settings && settings.fields && settings.fields.intervalMinutes;
-    state.intervalMinutes = interval ? Number(interval.integerValue) : DEFAULT_INTERVAL;
+    const isNewer = (entry) => !entry.sentAt || entry.sentAt >= startedAt;
+    state.removed = state.removed.filter(isNewer);
+    const removedIds = new Set(state.removed.map((entry) => entry.id));
+    const pulledIds = new Set(pulled.map((entry) => entry.id));
+    state.entries = [
+      ...pulled.filter((entry) => !removedIds.has(entry.id)),
+      ...state.entries.filter((entry) => !pulledIds.has(entry.id) && isNewer(entry))
+    ];
+    state.periodStart = periodStart;
+    state.earlier = earlier;
+    state.intervalMinutes = fields.intervalMinutes ? Number(fields.intervalMinutes.integerValue) : DEFAULT_INTERVAL;
   });
 }
 
 // Never throws: offline, the widget carries on with what it has saved.
-async function sync() {
+async function sync(force = false) {
   if (!isConnected()) return;
   let problem = '';
   try {
     const session = await getSession();
     await pushEntries(session);
-    await pullEntries(session);
+    await pullEntries(session, force);
   } catch (error) {
     console.error(error);
     problem = error.message === 'Reconnect' ? 'Reconnect' : 'Not synced';
@@ -252,22 +309,26 @@ async function press() {
   return logged;
 }
 
-async function undoLastPress() {
-  const presses = loadState().entries.filter((entry) => entry.source === 'button');
-  const last = presses.sort((a, b) => b.startedAt - a.startedAt)[0];
-  if (!last) return showMessage('Nothing to undo');
+// Takes back the press that is covering you now and returns it, or null if
+// there is none. Older presses are left for the app to delete.
+async function undoPress() {
+  // Learn about presses made in the app before choosing one
+  await sync();
 
-  if (last.sentAt && isConnected()) {
-    try {
-      await firestore(await getSession(), `/entries/${last.id}`, { method: 'DELETE' });
-    } catch (error) {
-      return showMessage('Could not undo', 'The Hours app could not be reached. Try again when you are online.');
-    }
-  }
+  let undone = null;
   updateState((state) => {
-    state.entries = state.entries.filter((entry) => entry.id !== last.id);
+    const now = Date.now();
+    const until = lockedUntil(state.entries, now);
+    if (!until) return;
+    undone = state.entries.find(
+      (entry) => entry.source === 'button' && entry.startedAt + entry.minutes * 60000 === until
+    );
+    state.entries = state.entries.filter((entry) => entry !== undone);
+    if (isConnected()) state.removed.push({ id: undone.id, sentAt: 0 });
   });
-  await showMessage('Undone', `Removed ${formatMinutes(last.minutes)} from ${formatTime(last.startedAt)}.`);
+
+  if (undone) await sync();
+  return undone;
 }
 
 // Forgets the account's entries, keeping presses that never reached one.
@@ -277,6 +338,9 @@ function forgetAccount() {
   }
   updateState((state) => {
     state.entries = state.entries.filter((entry) => !entry.sentAt);
+    state.removed = [];
+    state.periodStart = 0;
+    state.earlier = null;
     state.problem = '';
     state.syncedAt = 0;
   });
@@ -332,7 +396,8 @@ async function changeInterval() {
 
 function buildWidget(family) {
   const now = Date.now();
-  const { entries, intervalMinutes, problem } = loadState();
+  const state = loadState();
+  const { entries, intervalMinutes, problem, periodStart } = state;
   const until = lockedUntil(entries, now);
 
   const widget = new ListWidget();
@@ -344,7 +409,10 @@ function buildWidget(family) {
     action: `Log ${formatMinutes(intervalMinutes)}`,
     interval: formatMinutes(intervalMinutes),
     today: formatMinutes(minutesSince(entries, startOfDay(now))),
-    week: formatMinutes(minutesSince(entries, startOfWeek(now)))
+    week: formatMinutes(minutesSince(entries, startOfWeek(now))),
+    period: formatMinutes(periodMinutes(state)),
+    periodLabel: periodStart ? `since ${formatDate(periodStart)}` : 'all time',
+    isWide: Boolean(family) && family !== 'small'
   };
 
   if (family === 'accessoryInline') widget.addText(`${view.today} today`);
@@ -409,43 +477,77 @@ function fillCircular(widget, { until, action, interval, today }) {
   button.setAction(action, { id: 'log' });
 }
 
-function fillHomeScreen(widget, { until, problem, action, interval, today, week: weekTotal }) {
+function addLabel(stack, label, font, color) {
+  const text = stack.addText(label);
+  text.font = font;
+  text.textColor = new Color(color);
+  text.lineLimit = 1;
+  text.minimumScaleFactor = 0.6;
+}
+
+function addIcon(stack, name, size, color) {
+  const icon = stack.addImage(SFSymbol.named(name).image);
+  icon.imageSize = new Size(size, size);
+  icon.tintColor = new Color(color);
+}
+
+function fillHomeScreen(widget, { until, problem, action, interval, today, week, period, periodLabel, isWide }) {
   widget.backgroundColor = new Color('#1c1c1f');
-  widget.setPadding(14, 14, 14, 14);
+  widget.setPadding(12, 14, 14, 14);
 
-  const label = widget.addText(problem ? `Today · ${problem}` : 'Today');
-  label.font = Font.semiboldSystemFont(12);
-  label.textColor = new Color(problem ? '#f0899a' : '#9d9da8');
-  label.lineLimit = 1;
-  label.minimumScaleFactor = 0.7;
+  const header = widget.addStack();
+  header.centerAlignContent();
+  addLabel(
+    header,
+    problem ? `Today · ${problem}` : 'Today',
+    Font.semiboldSystemFont(12),
+    problem ? '#f0899a' : '#9d9da8'
+  );
+  header.addSpacer();
+  const refresh = header.addStack();
+  refresh.setPadding(5, 14, 5, 0);
+  addIcon(refresh, 'arrow.clockwise', 14, '#9d9da8');
+  refresh.setAction('Refresh', { id: 'refresh' });
 
-  const total = widget.addText(today);
-  total.font = Font.boldSystemFont(30);
-  total.textColor = new Color('#f4f4f6');
-  total.lineLimit = 1;
-  total.minimumScaleFactor = 0.6;
+  // Wide widgets have room for the month beside today
+  const totals = widget.addStack();
+  addLabel(totals, today, Font.boldSystemFont(30), '#f4f4f6');
+  totals.addSpacer();
+  if (isWide) addLabel(totals, period, Font.boldSystemFont(30), '#f4f4f6');
 
-  const week = widget.addText(`${weekTotal} this week`);
-  week.font = Font.mediumSystemFont(12);
-  week.textColor = new Color('#9d9da8');
-  week.lineLimit = 1;
+  const captions = widget.addStack();
+  addLabel(captions, `${week} this week`, Font.mediumSystemFont(12), '#9d9da8');
+  captions.addSpacer();
+  if (isWide) addLabel(captions, periodLabel, Font.mediumSystemFont(12), '#9d9da8');
 
   widget.addSpacer();
 
-  // Button. It stays tappable while locked, because iOS may redraw the widget
-  // late and the press itself decides whether to log.
-  const button = widget.addStack();
-  button.setPadding(12, 8, 12, 8);
-  button.cornerRadius = 14;
-  button.backgroundColor = new Color(until ? '#2b2440' : '#a78bfa');
-  button.addSpacer();
-  const text = button.addText(until ? `✓ until ${formatTime(until)}` : `+ ${interval}`);
-  text.font = Font.boldSystemFont(until ? 13 : 17);
-  text.textColor = new Color(until ? '#c4b1ff' : '#1b1b1f');
-  text.lineLimit = 1;
-  text.minimumScaleFactor = 0.7;
-  button.addSpacer();
-  button.setAction(action, { id: 'log' });
+  const buttons = widget.addStack();
+  buttons.spacing = 6;
+
+  // Stays tappable while locked, because iOS may redraw the widget late and
+  // the press itself decides whether to log.
+  const log = buttons.addStack();
+  log.setPadding(12, 8, 12, 8);
+  log.cornerRadius = 14;
+  log.backgroundColor = new Color(until ? '#2b2440' : '#a78bfa');
+  log.addSpacer();
+  if (until) {
+    addLabel(log, `✓ ${isWide ? 'until ' : ''}${formatTime(until)}`, Font.boldSystemFont(13), '#c4b1ff');
+  } else {
+    addLabel(log, `+ ${interval}`, Font.boldSystemFont(17), '#1b1b1f');
+  }
+  log.addSpacer();
+  log.setAction(action, { id: 'log' });
+
+  if (until) {
+    const undo = buttons.addStack();
+    undo.setPadding(12, 12, 12, 12);
+    undo.cornerRadius = 14;
+    undo.backgroundColor = new Color('#2b2440');
+    addIcon(undo, 'arrow.uturn.backward', 16, '#c4b1ff');
+    undo.setAction('Undo last press', { id: 'undo' });
+  }
 }
 
 // ---------- Menu ----------
@@ -476,7 +578,11 @@ async function showMenu() {
       const until = lockedUntil(loadState().entries, Date.now());
       await showMessage('Already logged', `Covered until ${formatTime(until)}.`);
     }],
-    ['Undo last press', undoLastPress],
+    ['Undo last press', async () => {
+      const undone = await undoPress();
+      if (!undone) return showMessage('Nothing to undo', 'Only a press that is still covering you can be undone here. Delete older ones in the app.');
+      await showMessage('Undone', `Removed ${formatMinutes(undone.minutes)} from ${formatTime(undone.startedAt)}.`);
+    }],
     ['Preview widget', () => buildWidget().presentSmall()]
   ];
   if (isConnected()) choices.push(['Disconnect', async () => forgetAccount()]);
@@ -494,8 +600,13 @@ async function showMenu() {
 // ---------- Run ----------
 
 if (config.runsInWidget) {
-  if (args.widgetAction && args.widgetAction.id === 'log') {
+  const action = args.widgetAction && args.widgetAction.id;
+  if (action === 'log') {
     await press();
+  } else if (action === 'undo') {
+    await undoPress();
+  } else if (action === 'refresh') {
+    await sync(true);
   } else if (Date.now() - loadState().syncedAt > RESYNC_MS) {
     // A tap redraws the widget straight after it has synced
     await sync();

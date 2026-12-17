@@ -48,7 +48,10 @@
       <section class="card">
         <div class="row">
           <span class="label" id="period">All time</span>
-          <button class="quiet" id="reset" disabled>New month</button>
+          <span class="links">
+            <button class="quiet" id="copy" disabled>Copy</button>
+            <button class="quiet" id="reset" disabled>New month</button>
+          </span>
         </div>
         <div class="row"><span>Work</span><b id="period-hours">0m</b></div>
         <div class="row"><span>Meetings</span><b id="period-meetings">0m</b></div>
@@ -61,11 +64,13 @@
 
     <dialog id="add-dialog">
       <header>
-        <h1>Add time</h1>
+        <h1 id="form-title">Add time</h1>
         <button class="quiet" id="cancel-add">Cancel</button>
       </header>
 
       <form class="card" id="add-form">
+        <p class="muted" id="form-note" hidden>This timer ran for a long time. Correct it if you forgot to stop it.
+          Cancel keeps it running.</p>
         <div class="kinds">
             <label><input type="radio" name="kind" value="entries" checked /><span>Work</span></label>
             <label><input type="radio" name="kind" value="meetings" /><span>Meeting</span></label>
@@ -73,7 +78,7 @@
         <label class="row"><span>Date</span><input name="date" type="date" required /></label>
         <label class="row"><span>Hours</span><input name="hours" type="number" inputmode="numeric" min="0" max="24" placeholder="0" /></label>
         <label class="row"><span>Minutes</span><input name="minutes" type="number" inputmode="numeric" min="0" max="59" placeholder="0" /></label>
-        <button class="primary">Add</button>
+        <button class="primary">Save</button>
       </form>
     </dialog>
 
@@ -112,7 +117,10 @@
       </section>
     </dialog>
 
-    <div id="toast" role="status" popover="manual"></div>
+    <div id="toast" popover="manual">
+      <span id="toast-text" role="status"></span>
+      <button id="toast-undo" hidden>Undo</button>
+    </div>
 
     <script type="module" src="src/app.js"></script>
   </body>

@@ -9,6 +9,7 @@ import {
   between,
   periodsOf,
   timerElapsed,
+  timerUncounted,
   formatMinutes,
   formatClock,
   formatTime,
@@ -21,6 +22,8 @@ import * as store from './firebase.js';
 const TIMER_KEY = 'hours-timer';
 const DEFAULT_INTERVAL = 30;
 const MAX_INTERVAL = 720;
+// Stopping a timer longer than this asks for the right length first
+const LONG_TIMER_MS = 6 * 60 * 60 * 1000;
 const SCRIPT_NAME = 'Hours';
 const SCRIPT_URL = 'scriptable/Hours.js';
 const SOURCE_LABELS = { button: 'Button', timer: 'Timer', manual: 'Manual' };
@@ -40,13 +43,14 @@ let widgetScript = '';
 
 // ---------- Timer storage ----------
 
-// The timer stays on this device: { startedAt, pausedAt, pausedTotal, kind },
-// where kind is the collection it will be logged to.
+// The timer stays on this device. Besides the fields in hours.js it has `kind`,
+// the collection it will be logged to.
 
 function loadTimer() {
   const saved = JSON.parse(localStorage.getItem(TIMER_KEY));
-  // Earlier versions stored only the start time
-  if (typeof saved === 'number') return { startedAt: saved, pausedAt: 0, pausedTotal: 0, kind: 'entries' };
+  // Earlier versions stored only the start time, then only a total for pauses
+  if (typeof saved === 'number') return { startedAt: saved, pausedAt: 0, pauses: [], kind: 'entries' };
+  if (saved && !saved.pauses) saved.pauses = [[saved.startedAt, saved.startedAt + (saved.pausedTotal || 0)]];
   return saved;
 }
 
@@ -74,7 +78,7 @@ function paint() {
   $('period').textContent = current.start ? `Since ${formatDate(current.start)}` : 'All time';
   $('period-hours').textContent = formatMinutes(totalMinutes(between(entries, current.start)));
   $('period-meetings').textContent = formatMinutes(totalMinutes(between(meetings, current.start)));
-  $('reset').disabled = $('add').disabled = !isLoaded();
+  $('copy').disabled = $('reset').disabled = $('add').disabled = !isLoaded();
 
   paintClock();
   paintEntries();
@@ -113,14 +117,49 @@ function entriesHtml(rows) {
     const label = SOURCE_LABELS[row.source] || '';
     html += `
       <div class="entry">
-        <span class="entry-label">${row.kind === 'meetings' ? `<b>Meeting</b> · ${label}` : label}${
+        <button class="entry-open" data-kind="${row.kind}" data-edit="${row.id}" aria-label="Edit entry">
+          <span class="entry-label">${row.kind === 'meetings' ? `<b>Meeting</b> · ${label}` : label}${
           row.source === 'manual' ? '' : ` · ${formatTime(row.startedAt)}`
         }</span>
-        <span class="entry-minutes">${formatMinutes(row.minutes)}</span>
+          <span class="entry-minutes">${formatMinutes(row.minutes)}</span>
+        </button>
         <button class="delete" data-kind="${row.kind}" data-delete="${row.id}" aria-label="Delete entry">×</button>
       </div>`;
   }
   return html;
+}
+
+/** Every entry of both kinds, newest first. */
+function allRows() {
+  return ['entries', 'meetings']
+    .flatMap((kind) => state[kind].map((entry) => ({ ...entry, kind })))
+    .sort((a, b) => b.startedAt - a.startedAt);
+}
+
+/** A period as plain text: its dates, totals, and a line for each day. */
+function summaryText(period) {
+  const rows = between(allRows(), period.start, period.end).reverse();
+  const sum = (list, kind) => totalMinutes(list.filter((row) => row.kind === kind));
+  const start = period.start || (rows.length ? rows[0].startedAt : Date.now());
+  const end = Math.min(period.end, Date.now());
+
+  const days = [...new Set(rows.map((row) => startOfDay(row.startedAt)))].map((day) => {
+    const ofDay = rows.filter((row) => startOfDay(row.startedAt) === day);
+    const work = sum(ofDay, 'entries');
+    const meetings = sum(ofDay, 'meetings');
+    const parts = [];
+    if (work) parts.push(formatMinutes(work));
+    if (meetings) parts.push(`${formatMinutes(meetings)} meetings`);
+    return `${formatDay(day)}: ${parts.join(', ')}`;
+  });
+
+  return [
+    `Hours, ${formatDate(start)} – ${formatDate(end)}`,
+    `Work: ${formatMinutes(sum(rows, 'entries'))}`,
+    `Meetings: ${formatMinutes(sum(rows, 'meetings'))}`,
+    '',
+    ...days
+  ].join('\n').trim();
 }
 
 function paintEntries() {
@@ -129,9 +168,7 @@ function paintEntries() {
     return;
   }
 
-  const all = ['entries', 'meetings']
-    .flatMap((kind) => state[kind].map((entry) => ({ ...entry, kind })))
-    .sort((a, b) => b.startedAt - a.startedAt);
+  const all = allRows();
   const [current, ...earlier] = periodsOf(state.resets);
 
   // Rebuilding would close any earlier period being looked at
@@ -148,7 +185,10 @@ function paintEntries() {
           <span>${formatDate(start)} – ${formatDate(period.end)}</span>
           <span>${sum('entries')} · ${sum('meetings')} meetings</span>
         </summary>
-        ${i === 0 ? '<button class="quiet" data-undo-reset>Undo this reset</button>' : ''}
+        <div class="links">
+          <button class="quiet" data-copy="${period.start}">Copy</button>
+          ${i === 0 ? '<button class="quiet" data-undo-reset>Undo this reset</button>' : ''}
+        </div>
         ${entriesHtml(rows)}
       </details>`;
   });
@@ -166,29 +206,46 @@ function paintAccount() {
 
 let toastTimer = null;
 
-function toast(message) {
-  $('toast').textContent = message;
+/** `undo`, when given, is offered as a button and gets a little longer. */
+function toast(message, undo) {
+  $('toast-text').textContent = message;
+  $('toast-undo').hidden = !undo;
+  $('toast-undo').onclick = () => {
+    $('toast').hidePopover();
+    undo();
+  };
   // Re-shown each time so it lands above an open settings dialog
   $('toast').hidePopover();
   $('toast').showPopover();
   clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => $('toast').hidePopover(), 3000);
+  toastTimer = setTimeout(() => $('toast').hidePopover(), undo ? 6000 : 3000);
 }
 
 const fail = (error) => toast(error.message);
 
 // ---------- Actions ----------
 
-/** Shown at once rather than when the snapshot lands, so a fast second tap
- *  already sees the first. */
+// Changes show at once rather than when the snapshot lands, so a fast second
+// tap already sees the first.
+
+/** Adds the entry, or replaces the one with its id. */
+function save(kind, entry) {
+  state[kind] = [...state[kind].filter((other) => other.id !== entry.id), entry];
+  store.addEntry(kind, entry).catch(fail);
+  paint();
+}
+
+function remove(kind, id) {
+  state[kind] = state[kind].filter((entry) => entry.id !== id);
+  store.deleteEntry(kind, id).catch(fail);
+  paint();
+}
+
 function add(kind, entry) {
-  const withId = { id: store.createId(), ...entry };
-  state[kind] = [...state[kind], withId];
-  store.addEntry(kind, withId).catch(fail);
+  save(kind, { id: store.createId(), ...entry });
   if (entry.startedAt < periodsOf(state.resets)[0].start) {
     toast('Added to an earlier period, because it is from before your last reset.');
   }
-  paint();
 }
 
 $('log').addEventListener('click', () => {
@@ -199,50 +256,95 @@ $('log').addEventListener('click', () => {
 
 $('start').addEventListener('click', () => {
   const kind = $('timer-form').elements.kind.value;
-  setTimer({ startedAt: Date.now(), pausedAt: 0, pausedTotal: 0, kind });
+  setTimer({ startedAt: Date.now(), pausedAt: 0, pauses: [], kind });
 });
 
 $('pause').addEventListener('click', () => {
   const { timer } = state;
   const now = Date.now();
-  if (timer.pausedAt) setTimer({ ...timer, pausedAt: 0, pausedTotal: timer.pausedTotal + now - timer.pausedAt });
+  if (timer.pausedAt) setTimer({ ...timer, pausedAt: 0, pauses: [...timer.pauses, [timer.pausedAt, now]] });
   else setTimer({ ...timer, pausedAt: now });
 });
 
 $('stop').addEventListener('click', () => {
   const { timer } = state;
-  const minutes = Math.round(timerElapsed(timer, Date.now()) / 60000);
+  const now = Date.now();
+  const elapsed = timerElapsed(timer, now);
+  // Meetings are counted apart from presses, so only work can overlap them
+  const uncounted = timer.kind === 'entries' ? timerUncounted(timer, state.entries, now) : elapsed;
+  const minutes = Math.round(uncounted / 60000);
+
+  if (elapsed > LONG_TIMER_MS) {
+    openForm('timer', timer.kind, { startedAt: timer.startedAt, minutes, source: 'timer' });
+    return;
+  }
+
   setTimer(null);
+  const covered = Math.round(elapsed / 60000) - minutes;
   if (minutes) add(timer.kind, { startedAt: timer.startedAt, minutes, source: 'timer' });
-  else toast('Under a minute, so nothing was logged.');
+  if (covered) toast(`Logged ${formatMinutes(minutes)}. The button already covered ${formatMinutes(covered)}.`);
+  else if (!minutes) toast('Under a minute, so nothing was logged.');
 });
 
 $('timer-form').addEventListener('change', (event) => {
   if (state.timer) setTimer({ ...state.timer, kind: event.target.value });
 });
 
-$('add').addEventListener('click', () => {
-  const form = $('add-form');
-  form.reset();
-  form.elements.date.value = form.elements.date.max = toDateInput(Date.now());
+// ---------- Entry form ----------
+
+// One form adds entries, edits them, and corrects a long timer. `editing` is
+// what it was opened with.
+let editing = null;
+
+const FORM_TITLES = { add: 'Add time', edit: 'Edit entry', timer: 'Long timer' };
+
+function openForm(mode, kind, entry) {
+  editing = { mode, kind, entry };
+  const { elements } = $('add-form');
+  $('form-title').textContent = FORM_TITLES[mode];
+  $('form-note').hidden = mode !== 'timer';
+  elements.kind.value = kind;
+  elements.date.max = toDateInput(Date.now());
+  elements.date.value = toDateInput(entry.startedAt);
+  elements.hours.value = Math.floor(entry.minutes / 60) || '';
+  elements.minutes.value = entry.minutes % 60 || '';
   $('add-dialog').showModal();
+}
+
+/** Puts a time on another day, keeping its time of day. Never in the future,
+ *  which would hold the button locked. */
+function moveToDate(time, date) {
+  const [year, month, day] = date.split('-').map(Number);
+  return Math.min(new Date(time).setFullYear(year, month - 1, day), Date.now());
+}
+
+$('add').addEventListener('click', () => {
+  openForm('add', 'entries', { startedAt: Date.now(), minutes: 0, source: 'manual' });
 });
 
 $('cancel-add').addEventListener('click', () => $('add-dialog').close());
 
 $('add-form').addEventListener('submit', (event) => {
   event.preventDefault();
-  const { kind, date, hours, minutes } = $('add-form').elements;
-  const total = Math.round(Number(hours.value) * 60 + Number(minutes.value));
-  if (total < 1 || total > 24 * 60) return toast('Enter between 1 minute and 24 hours.');
+  const { elements } = $('add-form');
+  const minutes = Math.round(Number(elements.hours.value) * 60 + Number(elements.minutes.value));
+  if (minutes < 1 || minutes > 24 * 60) return toast('Enter between 1 minute and 24 hours.');
 
-  // Today's go in at the current time, which keeps them after a reset made
-  // earlier today. Other days have no time, so they sit at noon.
-  const isToday = date.value === toDateInput(Date.now());
-  const startedAt = isToday ? Date.now() : new Date(`${date.value}T12:00`).getTime();
+  const { mode, kind: oldKind, entry } = editing;
+  const kind = elements.kind.value;
+  const changed = { ...entry, minutes, startedAt: moveToDate(entry.startedAt, elements.date.value) };
   $('add-dialog').close();
-  add(kind.value, { startedAt, minutes: total, source: 'manual' });
+
+  if (mode === 'edit') {
+    if (kind !== oldKind) remove(oldKind, entry.id);
+    save(kind, changed);
+    return;
+  }
+  if (mode === 'timer') setTimer(null);
+  add(kind, changed);
 });
+
+// ---------- Periods and the list ----------
 
 function saveResets(resets) {
   state.resets = resets;
@@ -255,14 +357,34 @@ $('reset').addEventListener('click', () => {
   saveResets([...state.resets, Date.now()]);
 });
 
+function copySummary(period) {
+  navigator.clipboard.writeText(summaryText(period)).then(() => toast('Copied. Paste it anywhere.'), fail);
+}
+
+$('copy').addEventListener('click', () => copySummary(periodsOf(state.resets)[0]));
+
 $('entries').addEventListener('click', (event) => {
+  if ('copy' in event.target.dataset) {
+    copySummary(periodsOf(state.resets).find((period) => String(period.start) === event.target.dataset.copy));
+    return;
+  }
   if ('undoReset' in event.target.dataset) {
     if (confirm('Undo this reset? Its hours join the current total again.')) saveResets(state.resets.slice(0, -1));
     return;
   }
-  const { kind, delete: id } = event.target.dataset;
-  if (!id || !confirm('Delete this entry?')) return;
-  store.deleteEntry(kind, id).catch(fail);
+
+  const button = event.target.closest('[data-edit], [data-delete]');
+  if (!button) return;
+  const { kind } = button.dataset;
+  const entry = state[kind].find((other) => other.id === (button.dataset.edit || button.dataset.delete));
+  if (!entry) return;
+
+  if (button.dataset.edit) {
+    openForm('edit', kind, entry);
+  } else {
+    remove(kind, entry.id);
+    toast(`Deleted ${formatMinutes(entry.minutes)}.`, () => save(kind, entry));
+  }
 });
 
 $('interval').addEventListener('change', () => {

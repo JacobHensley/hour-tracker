@@ -41,10 +41,31 @@ export function periodsOf(resets) {
     .reverse();
 }
 
-/** Milliseconds on a timer `{ startedAt, pausedAt, pausedTotal }`, leaving out
- *  pauses. `pausedAt` is 0 while it runs. */
+// A timer is `{ startedAt, pausedAt, pauses }`. `pausedAt` is 0 while it runs,
+// and `pauses` holds the finished ones as `[from, to]`.
+
+/** Milliseconds between start and end that none of the ranges cover. */
+function uncovered(start, end, ranges) {
+  let free = 0;
+  let reached = start;
+  for (const [from, to] of [...ranges].sort((a, b) => a[0] - b[0])) {
+    if (from > reached) free += Math.min(from, end) - Math.min(reached, end);
+    reached = Math.max(reached, to);
+  }
+  return free + Math.max(0, end - reached);
+}
+
+/** Milliseconds on the timer, leaving out pauses. */
 export function timerElapsed(timer, now) {
-  return (timer.pausedAt || now) - timer.startedAt - timer.pausedTotal;
+  return uncovered(timer.startedAt, timer.pausedAt || now, timer.pauses);
+}
+
+/** The same, also leaving out time that button presses already logged. */
+export function timerUncounted(timer, entries, now) {
+  const presses = entries
+    .filter((entry) => entry.source === 'button')
+    .map((entry) => [entry.startedAt, entry.startedAt + entry.minutes * 60000]);
+  return uncovered(timer.startedAt, timer.pausedAt || now, [...timer.pauses, ...presses]);
 }
 
 /** `95` → `1h 35m`; `120` → `2h`; `40` → `40m` */
