@@ -8,6 +8,7 @@
 
 const API_KEY = 'AIzaSyDs-H4grv6Ti6UKTL0JHG_8FvP08vV-9bg';
 const PROJECT_ID = 'hour-tracker-ce485';
+const APP_URL = 'https://jacobhensley.github.io/hour-tracker/';
 
 const DEFAULT_INTERVAL = 30;
 const MAX_INTERVAL = 720;
@@ -317,12 +318,86 @@ async function changeInterval() {
 
 // ---------- Widget ----------
 
-function buildWidget() {
+function buildWidget(family) {
   const now = Date.now();
   const { entries, intervalMinutes, problem } = loadState();
   const until = lockedUntil(entries, now);
 
   const widget = new ListWidget();
+  // Where taps outside the button go. Without it they open Scriptable.
+  widget.url = APP_URL;
+  const view = {
+    until,
+    problem,
+    action: `Log ${formatMinutes(intervalMinutes)}`,
+    interval: formatMinutes(intervalMinutes),
+    today: formatMinutes(minutesSince(entries, startOfDay(now))),
+    week: formatMinutes(minutesSince(entries, startOfWeek(now)))
+  };
+
+  if (family === 'accessoryInline') widget.addText(`${view.today} today`);
+  else if (family === 'accessoryCircular') fillCircular(widget, view);
+  else if (family === 'accessoryRectangular') fillRectangular(widget, view);
+  else fillHomeScreen(widget, view);
+
+  // Redraw when the button unlocks, at midnight, or in 30 minutes
+  const midnight = startOfDay(now + DAY_MS);
+  widget.refreshAfterDate = new Date(Math.min(until || Infinity, midnight, now + 30 * 60000));
+  return widget;
+}
+
+// iOS tints the Lock Screen to one color, so these use white at different
+// strengths instead of the Home Screen colors.
+
+function fillRectangular(widget, { until, problem, action, interval, today }) {
+  widget.setPadding(0, 0, 0, 0);
+
+  const total = widget.addText(`${today} today${problem ? ' · !' : ''}`);
+  total.font = Font.semiboldSystemFont(14);
+  total.textColor = Color.white();
+  total.lineLimit = 1;
+  total.minimumScaleFactor = 0.7;
+
+  widget.addSpacer(5);
+
+  const button = widget.addStack();
+  button.setPadding(8, 6, 8, 6);
+  button.cornerRadius = 12;
+  button.backgroundColor = new Color('#ffffff', until ? 0.12 : 0.3);
+  button.addSpacer();
+  const text = button.addText(until ? `✓ until ${formatTime(until)}` : `+ ${interval}`);
+  text.font = Font.boldSystemFont(until ? 13 : 16);
+  text.textColor = Color.white();
+  text.lineLimit = 1;
+  text.minimumScaleFactor = 0.7;
+  button.addSpacer();
+  button.setAction(action, { id: 'log' });
+}
+
+function fillCircular(widget, { until, action, interval, today }) {
+  widget.setPadding(0, 0, 0, 0);
+  widget.addAccessoryWidgetBackground = true;
+
+  const button = widget.addStack();
+  button.layoutVertically();
+  button.centerAlignContent();
+  button.size = new Size(58, 58);
+  button.addSpacer();
+  for (const [label, size] of [[until ? '✓' : `+${interval}`, 15], [today, 11]]) {
+    const row = button.addStack();
+    row.addSpacer();
+    const text = row.addText(label);
+    text.font = Font.boldSystemFont(size);
+    text.textColor = Color.white();
+    text.lineLimit = 1;
+    text.minimumScaleFactor = 0.6;
+    row.addSpacer();
+  }
+  button.addSpacer();
+  button.setAction(action, { id: 'log' });
+}
+
+function fillHomeScreen(widget, { until, problem, action, interval, today, week: weekTotal }) {
   widget.backgroundColor = new Color('#1c1c1f');
   widget.setPadding(14, 14, 14, 14);
 
@@ -332,13 +407,13 @@ function buildWidget() {
   label.lineLimit = 1;
   label.minimumScaleFactor = 0.7;
 
-  const total = widget.addText(formatMinutes(minutesSince(entries, startOfDay(now))));
+  const total = widget.addText(today);
   total.font = Font.boldSystemFont(30);
   total.textColor = new Color('#f4f4f6');
   total.lineLimit = 1;
   total.minimumScaleFactor = 0.6;
 
-  const week = widget.addText(`${formatMinutes(minutesSince(entries, startOfWeek(now)))} this week`);
+  const week = widget.addText(`${weekTotal} this week`);
   week.font = Font.mediumSystemFont(12);
   week.textColor = new Color('#9d9da8');
   week.lineLimit = 1;
@@ -352,18 +427,13 @@ function buildWidget() {
   button.cornerRadius = 14;
   button.backgroundColor = new Color(until ? '#2b2440' : '#a78bfa');
   button.addSpacer();
-  const text = button.addText(until ? `✓ until ${formatTime(until)}` : `+ ${formatMinutes(intervalMinutes)}`);
+  const text = button.addText(until ? `✓ until ${formatTime(until)}` : `+ ${interval}`);
   text.font = Font.boldSystemFont(until ? 13 : 17);
   text.textColor = new Color(until ? '#c4b1ff' : '#1b1b1f');
   text.lineLimit = 1;
   text.minimumScaleFactor = 0.7;
   button.addSpacer();
-  button.setAction(`Log ${formatMinutes(intervalMinutes)}`, { id: 'log' });
-
-  // Redraw when the button unlocks, at midnight, or in 30 minutes
-  const midnight = startOfDay(now + DAY_MS);
-  widget.refreshAfterDate = new Date(Math.min(until || Infinity, midnight, now + 30 * 60000));
-  return widget;
+  button.setAction(action, { id: 'log' });
 }
 
 // ---------- Menu ----------
@@ -415,7 +485,7 @@ if (config.runsInWidget) {
     // A tap redraws the widget straight after it has synced
     await sync();
   }
-  Script.setWidget(buildWidget());
+  Script.setWidget(buildWidget(config.widgetFamily));
 } else if (args.queryParameters.connect) {
   await connect(args.queryParameters.connect);
 } else if (config.runsInApp) {

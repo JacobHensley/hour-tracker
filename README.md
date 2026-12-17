@@ -20,7 +20,11 @@ Needs iOS 17 and an up-to-date Scriptable.
 2. Back in the app's settings, tap **Connect**. Skip this to try the widget on
    its own; presses stay on the phone and sync once you do connect.
 3. Add a small Scriptable widget to the Home Screen, then edit it and choose
-   `Hours` as the script.
+   `Hours` as the script. The rectangular and circular Lock Screen widgets work
+   the same way; the one-line widget above the clock only shows today's total.
+
+Tapping the widget outside the button opens the app in the browser. A fork needs
+its own address in `APP_URL`, at the top of the script.
 
 Run the script inside Scriptable for a menu: log, undo the last press, preview,
 disconnect, and (while not connected) change the interval. Once connected, the
