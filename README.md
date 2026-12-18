@@ -40,10 +40,15 @@ On the Home Screen widget, ↻ fetches changes made in the app, and the arrow
 beside the button takes back the current press. Medium and large sizes also
 show the total since the last **New month**.
 
+While a press covers you, the button counts down. iOS decides when widgets
+redraw, so the timer may run past zero and start counting up before the button
+changes back; tapping it then still logs. For an alert at that moment, run the
+script inside Scriptable and choose **Notify me when time is up** (off by default).
+
 Tapping the widget anywhere else opens the app in the browser. A fork needs
 its own address in `APP_URL`, at the top of the script.
 
-Run the script inside Scriptable for a menu: log, undo the last press, preview,
+Run the script inside Scriptable for a menu: log, undo the last press, notifications, preview,
 disconnect, and (while not connected) change the interval. Once connected, the
 interval comes from the app's settings. Running it from Shortcuts counts as a
 press.

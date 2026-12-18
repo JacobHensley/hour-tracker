@@ -20,6 +20,7 @@ const EARLIER_MAX_AGE_MS = 6 * 60 * 60 * 1000;
 
 const REFRESH_TOKEN_KEY = 'hours-refresh-token';
 const SESSION_KEY = 'hours-session';
+const REMINDER_ID = 'hours-window-ended';
 
 const files = FileManager.local();
 const statePath = files.joinPath(files.documentsDirectory(), 'hours-widget.json');
@@ -30,6 +31,7 @@ const statePath = files.joinPath(files.documentsDirectory(), 'hours-widget.json'
 //   Only this week's and yesterday's, plus anything not synced.
 // removed: [{ id, sentAt }], undone presses the app may still have
 // periodStart: the app's last New month, 0 if there was none
+// notify: whether to send a notification when a press stops covering you
 // earlier: { minutes, from, to, at }, the part of the period before entries
 
 function loadState() {
@@ -39,6 +41,7 @@ function loadState() {
     removed: [],
     periodStart: 0,
     earlier: null,
+    notify: false,
     problem: '',
     syncedAt: 0
   };
@@ -331,6 +334,47 @@ async function undoPress() {
   return undone;
 }
 
+// Matches the pending notification to the current press. Runs after anything
+// that could have logged, undone or synced one.
+async function updateReminder() {
+  try {
+    const { entries, notify, intervalMinutes } = loadState();
+    const until = lockedUntil(entries, Date.now());
+    await Notification.removePending([REMINDER_ID]);
+    if (!notify || !until) return;
+
+    const reminder = new Notification();
+    reminder.identifier = REMINDER_ID;
+    reminder.title = 'Time is up';
+    reminder.body = `Press again to log another ${formatMinutes(intervalMinutes)}.`;
+    reminder.openURL = APP_URL;
+    reminder.setTriggerDate(new Date(until));
+    await reminder.schedule();
+  } catch (error) {
+    // A notification problem should not stop the widget from drawing
+    console.error(error);
+  }
+}
+
+async function toggleNotify() {
+  const notify = !loadState().notify;
+  if (notify) {
+    // iOS asks for permission on the first notification, which a widget
+    // cannot do, so send one while the app is open
+    const test = new Notification();
+    test.title = 'Notifications are on';
+    test.body = 'You will get one when each press runs out.';
+    await test.schedule();
+  }
+  updateState((state) => {
+    state.notify = notify;
+  });
+  await showMessage(
+    notify ? 'Notifications on' : 'Notifications off',
+    notify ? 'If none arrive, allow notifications for Scriptable in iOS Settings.' : ''
+  );
+}
+
 // Forgets the account's entries, keeping presses that never reached one.
 function forgetAccount() {
   for (const key of [REFRESH_TOKEN_KEY, SESSION_KEY]) {
@@ -429,6 +473,21 @@ function buildWidget(family) {
 // iOS tints the Lock Screen to one color, so these use white at different
 // strengths instead of the Home Screen colors.
 
+// Counts down to `until`. iOS keeps it ticking without running this script, and
+// it counts up past zero until the widget is redrawn. Timer text takes all the
+// width it can get, so it needs a fixed width to stay centered.
+function addCountdown(stack, until, size, color) {
+  const box = stack.addStack();
+  box.size = new Size(size * 4.6, 0);
+  const timer = box.addDate(new Date(until));
+  timer.applyTimerStyle();
+  timer.centerAlignText();
+  timer.font = Font.boldSystemFont(size);
+  timer.textColor = color;
+  timer.lineLimit = 1;
+  timer.minimumScaleFactor = 0.6;
+}
+
 function fillRectangular(widget, { until, problem, action, interval, today }) {
   widget.setPadding(0, 0, 0, 0);
 
@@ -445,11 +504,15 @@ function fillRectangular(widget, { until, problem, action, interval, today }) {
   button.cornerRadius = 12;
   button.backgroundColor = new Color('#ffffff', until ? 0.12 : 0.3);
   button.addSpacer();
-  const text = button.addText(until ? `✓ until ${formatTime(until)}` : `+ ${interval}`);
-  text.font = Font.boldSystemFont(until ? 13 : 16);
-  text.textColor = Color.white();
-  text.lineLimit = 1;
-  text.minimumScaleFactor = 0.7;
+  if (until) {
+    addCountdown(button, until, 16, Color.white());
+  } else {
+    const text = button.addText(`+ ${interval}`);
+    text.font = Font.boldSystemFont(16);
+    text.textColor = Color.white();
+    text.lineLimit = 1;
+    text.minimumScaleFactor = 0.7;
+  }
   button.addSpacer();
   button.setAction(action, { id: 'log' });
 }
@@ -533,7 +596,11 @@ function fillHomeScreen(widget, { until, problem, action, interval, today, week,
   log.backgroundColor = new Color(until ? '#2b2440' : '#a78bfa');
   log.addSpacer();
   if (until) {
-    addLabel(log, `✓ ${isWide ? 'until ' : ''}${formatTime(until)}`, Font.boldSystemFont(13), '#c4b1ff');
+    if (isWide) {
+      addLabel(log, `✓ until ${formatTime(until)}`, Font.boldSystemFont(13), '#c4b1ff');
+      log.addSpacer();
+    }
+    addCountdown(log, until, 14, new Color('#c4b1ff'));
   } else {
     addLabel(log, `+ ${interval}`, Font.boldSystemFont(17), '#1b1b1f');
   }
@@ -562,7 +629,7 @@ async function showMessage(title, message = '') {
 
 async function showMenu() {
   await sync();
-  const { entries, intervalMinutes, problem } = loadState();
+  const { entries, intervalMinutes, problem, notify } = loadState();
 
   const menu = new Alert();
   menu.title = 'Hours';
@@ -583,6 +650,7 @@ async function showMenu() {
       if (!undone) return showMessage('Nothing to undo', 'Only a press that is still covering you can be undone here. Delete older ones in the app.');
       await showMessage('Undone', `Removed ${formatMinutes(undone.minutes)} from ${formatTime(undone.startedAt)}.`);
     }],
+    [notify ? 'Turn off notifications' : 'Notify me when time is up', toggleNotify],
     ['Preview widget', () => buildWidget().presentSmall()]
   ];
   if (isConnected()) choices.push(['Disconnect', async () => forgetAccount()]);
@@ -611,13 +679,18 @@ if (config.runsInWidget) {
     // A tap redraws the widget straight after it has synced
     await sync();
   }
+  await updateReminder();
   Script.setWidget(buildWidget(config.widgetFamily));
 } else if (args.queryParameters.connect) {
   await connect(args.queryParameters.connect);
+  await updateReminder();
 } else if (config.runsInApp) {
   await showMenu();
+  await updateReminder();
 } else {
   // Shortcuts, Siri, or the Action button
-  Script.setShortcutOutput((await press()) ? 'Logged' : 'Already logged');
+  const logged = await press();
+  await updateReminder();
+  Script.setShortcutOutput(logged ? 'Logged' : 'Already logged');
 }
 Script.complete();
